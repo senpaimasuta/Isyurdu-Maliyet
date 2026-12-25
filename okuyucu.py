@@ -1,0 +1,370 @@
+"""Maliyet pusulası Excel'lerini (Ek-37 / Ek-38) okur. Yalnız standart kütüphane kullanır.
+
+Sayfalardaki satır yerleri ürüne göre değiştiği için hücre adresine değil, satır başlıklarına bakılır.
+"""
+import io
+import re
+import unicodedata
+import zipfile
+import xml.etree.ElementTree as ET
+from datetime import date, timedelta
+
+A = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+EN_BUYUK_ACILMIS = 200 * 1024 * 1024
+
+# Hesap satırı -> gider anahtarı. Sıra önemli: "Diğer Hizmet", "Hizmet"ten önce aranır.
+GIDER_ESLE = (
+    ("hammadde", "malzeme"), ("ilk madde", "malzeme"), ("hukumlu", "ucret"), ("sgk", "sgk"), ("yakacak", "yakacak"),
+    ("akaryakit", "akaryakit"), ("elektrik", "elektrik"), ("diger tuketim", "tuketim"), ("musavir", "musavir"),
+    ("yuk tasima", "tasima"), ("diger hizmet", "digerhizmet"), ("hizmet alim", "hizmet"), ("amortisman", "amortisman"),
+    ("yari mamul", "yarimamul"),
+)
+
+
+class OkumaHatasi(Exception):
+    pass
+
+
+def sade(s):
+    """Karşılaştırma için: küçük harf, Türkçe işaretsiz, tek boşluklu."""
+    s = str(s or "").replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
+    s = "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))
+    return " ".join(s.split())
+
+
+def sayi(v):
+    """Sayı ya da "1.633,66" biçimindeki yazı. Okunamazsa None."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v or "").strip().replace("\xa0", "").replace(" ", "")
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def sutun_no(s):
+    n = 0
+    for c in s:
+        n = n * 26 + ord(c) - 64
+    return n
+
+
+class Sayfa:
+    def __init__(self, ad, hucre, formul):
+        self.ad, self.h, self.f = ad, hucre, formul
+        self.son = max((r for r, _ in hucre), default=0)
+
+    def al(self, satir, sutun):
+        return self.h.get((satir, sutun_no(sutun)))
+
+    def bul(self, sinama, sutun=None):
+        for (r, c), v in sorted(self.h.items()):
+            if (sutun is None or c == sutun_no(sutun)) and isinstance(v, str) and sinama(sade(v)):
+                return r, c
+        return None
+
+
+def sayfalar(veri):
+    try:
+        z = zipfile.ZipFile(io.BytesIO(veri))
+        if sum(i.file_size for i in z.infolist()) > EN_BUYUK_ACILMIS:
+            raise OkumaHatasi("Dosya çok büyük.")
+        ortak = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            ortak = ["".join(t.text or "" for t in si.iter(A + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(A + "si")]
+        yol = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        sonuc = []
+        for s in ET.fromstring(z.read("xl/workbook.xml")).find(A + "sheets"):
+            y = yol[s.get(R)]
+            y = y.lstrip("/") if y.startswith("/") else "xl/" + y
+            if "worksheets" not in y:
+                continue
+            h, f = {}, {}
+            for c in ET.fromstring(z.read(y)).iter(A + "c"):
+                m = re.match(r"([A-Z]+)(\d+)$", c.get("r") or "")
+                if not m:
+                    continue
+                yer = int(m[2]), sutun_no(m[1])
+                v, i, fo, tur = c.find(A + "v"), c.find(A + "is"), c.find(A + "f"), c.get("t")
+                if fo is not None and fo.text:
+                    f[yer] = fo.text
+                if i is not None:
+                    h[yer] = "".join(t.text or "" for t in i.iter(A + "t"))
+                elif v is not None and v.text is not None and tur != "e":
+                    h[yer] = ortak[int(v.text)] if tur == "s" else v.text if tur == "str" else float(v.text)
+            sonuc.append(Sayfa(s.get("name"), h, f))
+        return sonuc
+    except OkumaHatasi:
+        raise
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, IndexError):
+        raise OkumaHatasi("Bu dosya okunamadı. Excel çalışma kitabı (.xlsx) olmalı.")
+
+
+def gun(v):
+    return (date(1899, 12, 30) + timedelta(days=int(v))).isoformat() if isinstance(v, float) and 36526 < v < 73050 else ""
+
+
+def yazi(v):
+    return " ".join(str(v).split()) if isinstance(v, str) else ""
+
+
+def pusula_oku(s):
+    """Bir sayfayı pusulaya çevirir; pusula değilse None."""
+    if not s.bul(lambda t: t == "maliyet pusulasi", "B"):
+        return None
+    hizmet = bool(s.bul(lambda t: t == "(hizmet)", "B"))
+    bas = s.bul(lambda t: t.startswith("kullanilan"), "B")
+    musteri = s.bul(lambda t: t.startswith("musterinin"), "B")
+    if not bas or not musteri:
+        return None
+
+    giderler, kodlar, ilk_hesap, excel_toplam = {}, {}, None, None
+    for r in range(bas[0] + 1, s.son + 1):
+        b = s.al(r, "B")
+        if not isinstance(b, str):
+            continue
+        t = sade(b)
+        if t.startswith("maliyet bedeli"):
+            excel_toplam = sayi(s.al(r, "AI")) or 0
+            break
+        if re.match(r"(7\d\d|151)\b", t):
+            anahtar = next((a for k, a in GIDER_ESLE if k in t), None)
+            if not anahtar:
+                raise OkumaHatasi(f"“{s.ad}” sayfasındaki “{yazi(b)}” satırı tanınmadı.")
+            ilk_hesap = ilk_hesap or r
+            kodlar[anahtar] = re.match(r"[\d.]+", b.strip())[0].rstrip(".")
+            if anahtar != "malzeme":
+                giderler[anahtar] = giderler.get(anahtar, 0) + (sayi(s.al(r, "AI")) or 0)
+    if ilk_hesap is None or excel_toplam is None:
+        raise OkumaHatasi(f"“{s.ad}” sayfasında hesap satırları bulunamadı.")
+
+    beyan = s.bul(lambda t: t == "beyan", "B")
+    kalemler = []
+    for r in range(bas[0] + 1, beyan[0] if beyan else ilk_hesap):
+        ad, m, f = yazi(s.al(r, "B")), sayi(s.al(r, "M")), sayi(s.al(r, "Y"))
+        if (ad and ad != "aaaa") or (m and f):
+            kalemler.append({"ad": ad, "miktar": m or 0, "birim": yazi(s.al(r, "S")), "fiyat": f or 0})
+
+    p = {"sayfa": s.ad, "kalemler": kalemler, "giderler": {k: v for k, v in giderler.items() if v}, "kodlar": kodlar,
+         "siparis": "", "satislar": [], "kdv": 0, "excel": {"maliyet": excel_toplam}}
+    sip = s.bul(lambda t: t.startswith("siparis fisi"))
+    if sip and sayi(s.al(sip[0], "AI")):
+        p["siparis"] = f"{sayi(s.al(sip[0], 'AI')):g}"
+
+    # KDV oranı sayfadaki "kdvsiz" satırının formülünden okunur (…/1.01, /1.1, /1.2); satış da aynı yerden doğrulanır.
+    for (r, c), v in sorted(s.h.items()):
+        if isinstance(v, str) and sade(v).replace(" ", "") in ("kdvsiz", "kdvsiztoplam"):
+            for c2 in range(c + 1, c + 5):
+                m = re.search(r"/\s*1\.(\d+)\s*$", s.f.get((r, c2), ""))
+                if m:
+                    p["kdv"] = round(float("0." + m[1]) * 100)
+                    p["excel"]["kdvsiz"] = sayi(s.h.get((r, c2))) or 0
+
+    if hizmet:
+        for (r, c), v in sorted(s.h.items()):  # "fiyat | ürün | Adet" başlıklı yan tablo
+            if not (isinstance(v, str) and sade(v).startswith("fiyat") and sade(s.h.get((r, c + 1))) == "urun"):
+                continue
+            tablo = {}
+            for r2 in range(r + 1, s.son + 1):
+                if sade(s.h.get((r2, c))).startswith("toplam"):
+                    break
+                ad = yazi(s.h.get((r2, c + 1)))
+                if ad:
+                    fiyat, adet = sayi(s.h.get((r2, c))) or 0, sayi(s.h.get((r2, c + 2))) or 0
+                    e = tablo.setdefault(sade(ad), {"ad": ad, "adet": 0, "fiyat": 0})
+                    e["adet"], e["fiyat"] = e["adet"] + adet, e["fiyat"] or fiyat
+            p["satislar"] = list(tablo.values())
+        p["urun"], p["birim"] = s.ad, "Adet"
+    else:
+        if not beyan:
+            raise OkumaHatasi(f"“{s.ad}” sayfasında BEYAN satırı bulunamadı.")
+        r = beyan[0] + 1
+        miktar = sayi(s.al(r, "M")) or 0
+        fiyat = s.bul(lambda t: t == "satis toplami")
+        fyt = 0
+        for (r2, c), v in sorted(s.h.items()):
+            if isinstance(v, str) and sade(v) == "satis toplami":
+                fyt = sayi(s.h.get((r2, c + 1))) or fyt
+        p["urun"] = yazi(s.al(r, "B")) or s.ad
+        p["birim"] = "Adet"
+        for r2 in range(r, s.son + 1):  # "… imal olunan 186 Bağ Maydanozun" satırı
+            if sayi(s.al(r2, "C")) is not None and yazi(s.al(r2, "H")):
+                p["birim"] = yazi(s.al(r2, "H"))
+                break
+        p["satislar"] = [{"ad": p["urun"], "adet": miktar, "fiyat": fyt if fiyat else 0}]
+
+    p["recete"] = []  # "bir ürün için kullanılan miktar" tablosu (Excel'de simit sayfasında var)
+    rec = s.bul(lambda t: t == "kullanilan malzeme")
+    if rec and not hizmet and p["satislar"][0]["adet"]:
+        for r2 in range(rec[0] + 1, ilk_hesap):
+            ad, dusulecek, basi = yazi(s.h.get((r2, rec[1]))), sayi(s.h.get((r2, rec[1] + 2))), sayi(s.h.get((r2, rec[1] + 4)))
+            if ad and dusulecek and basi:
+                p["recete"].append({"ad": ad, "birim": yazi(s.h.get((r2, rec[1] + 1))), "basi": basi, "paket": round(p["satislar"][0]["adet"] * basi / dusulecek, 4)})
+
+    ref = next((yazi(s.al(r2, "AF")) for r2 in range(ilk_hesap, s.son) if sade(s.al(r2 + 1, "AF")) == "atolye sefi"), "")
+    tarih = next((gun(s.al(r2, "AI")) for r2 in range(1, bas[0]) if sade(s.al(r2, "AH")).startswith("cilt")), "")
+    sira = s.bul(lambda t: t.startswith("sira no"))
+    return {"atolye": yazi(s.al(musteri[0], "C")), "tur": "hizmet" if hizmet else "mal", "sef": ref, "tarih": tarih,
+            "grup": int(sayi(s.al(sira[0], "AI")) or 0) if sira else 0, "no": int(sayi(s.al(sira[0], "AK")) or 0) if sira else 0, "pusula": p}
+
+
+def hedefler(kitap):
+    """Atölyeye o ay düşen, ürünlere dağıtılacak giderler: "girilmesi gereken" ve "… Tutarı" kutuları."""
+    h = {}
+    for s in kitap:
+        for (r, c), v in s.h.items():
+            if not isinstance(v, str):
+                continue
+            t = sade(v)
+            if t == "girilmesi gereken maas ve sgk":
+                h["ucret"], h["sgk"] = sayi(s.h.get((r, c - 2))) or 0, sayi(s.h.get((r, c - 1))) or 0
+            elif t.endswith("tutari") and len(t) < 26:
+                a = next((a for k, a in GIDER_ESLE if k in t), None)
+                if a and sayi(s.h.get((r, c + 1))):
+                    h[a] = sayi(s.h.get((r, c + 1)))
+            elif t == "yakacak" and sayi(s.h.get((r + 1, c))):
+                h["yakacak"] = sayi(s.h.get((r + 1, c)))
+    return h
+
+
+def bol(toplam, agirlik, hane):
+    """Toplamı ağırlıklara göre böler; payların toplamı her zaman toplamın kendisidir. Artan son haneler en büyük küsurata gider."""
+    kat, top = 10 ** hane, sum(agirlik)
+    ham = [toplam * kat * a / top for a in agirlik]
+    pay = [int(x + 1e-6) for x in ham]
+    for i in sorted(range(len(pay)), key=lambda i: pay[i] - ham[i])[:max(0, int(toplam * kat + 1e-6) - sum(pay))]:
+        pay[i] += 1
+    pay = [x / kat for x in pay]
+    enb = agirlik.index(max(agirlik))
+    pay[enb] = round(pay[enb] + toplam - sum(pay), 6)
+    return pay
+
+
+def urunlere_ayir(a, no=1):
+    """Hizmet atölyesini (tek ortak pusula) ürün başına pusulaya çevirir.
+
+    Ortak malzeme ve giderler satış tutarına göre bölünür (kullanıcı kararı, 2026-12-25); atölye toplamı değişmez.
+    """
+    yeni, hedef = [], {}
+    for p in a["pusulalar"]:
+        satislar = p["satislar"] or [{"ad": p["urun"], "adet": 0, "fiyat": 0}]
+        agirlik = [s["adet"] * s["fiyat"] for s in satislar]
+        if not sum(agirlik):
+            agirlik = [1] * len(satislar)
+        malzeme = [bol(k["miktar"], agirlik, 3) for k in p["kalemler"]]
+        gider = {g: bol(t, agirlik, 2) for g, t in p["giderler"].items()}
+        for g, t in p["giderler"].items():
+            hedef[g] = round(hedef.get(g, 0) + t, 6)
+        for i, s in enumerate(satislar):
+            ad = s["ad"] or p["urun"]
+            yeni.append({**{x: y for x, y in p.items() if x not in ("id", "excel")}, "urun": ad, "birim": "Adet", "no": no + len(yeni), "satislar": [{**s, "ad": ad}],
+                         "kalemler": [{**k, "miktar": m[i]} for k, m in zip(p["kalemler"], malzeme)],
+                         "giderler": {g: x[i] for g, x in gider.items() if x[i]}, "recete": []})
+    return {**a, "tur": "mal", "hedef": hedef, "pusulalar": yeni}
+
+
+DOKUM_GIDER = {"hukumlu ucreti": "ucret", "sgk": "sgk", "yakacak": "yakacak", "akaryakit": "akaryakit", "elektrik": "elektrik", "diger tuketim": "tuketim", "musavir": "musavir",
+               "yuk tasima": "tasima", "diger hizmet": "digerhizmet", "hizmet alimi": "hizmet", "amortisman": "amortisman", "yari mamul": "yarimamul"}
+
+
+def dokum_mu(kitap):
+    return {"urunler", "malzemeler"} <= {sade(s.ad) for s in kitap}
+
+
+def dokum_oku(kitap):
+    """Programın "Excel'e dök" dosyasını okur: {ad, ay, urunler}. Okunamayan sayı sessizce sıfır sayılmaz, hata verir."""
+    u, m = (next(s for s in kitap if sade(s.ad) == ad) for ad in ("urunler", "malzemeler"))
+
+    def sutunlar(s, satir, gerekli):
+        b = {sade(v): c for (r, c), v in s.h.items() if r == satir}
+        for g in gerekli:
+            if g not in b:
+                raise OkumaHatasi(f"“{s.ad}” sayfasının {satir}. satırında “{g}” başlığı bulunamadı.")
+        return b
+
+    def ad_al(s, r, c):
+        v = s.h.get((r, c))
+        return str(int(v)) if isinstance(v, float) and v.is_integer() else " ".join(str(v if v is not None else "").split())
+
+    def sayi_al(s, r, c, baslik):
+        v = s.h.get((r, c))
+        if v is None and (r, c) not in s.f or isinstance(v, str) and not v.strip():
+            return 0
+        x = sayi(v)
+        if x is None:
+            raise OkumaHatasi(f"“{s.ad}” sayfası, {r}. satır: “{baslik}” okunamadı.")
+        return x
+
+    b = sutunlar(u, 5, ("urun", "siparis no", "miktar", "birim", "satis fiyati", "kdv %", *DOKUM_GIDER))
+    urunler = {}
+    for r in range(6, u.son + 1):
+        ad = ad_al(u, r, b["urun"])
+        if sade(ad) == "toplam":
+            continue
+        d = {k: sayi_al(u, r, b[k], k) for k in ("miktar", "satis fiyati", "kdv %", *DOKUM_GIDER)}
+        if not ad:
+            if any(d.values()):
+                raise OkumaHatasi(f"“{u.ad}” sayfası, {r}. satır: ürün adı boş.")
+            continue
+        if sade(ad) in urunler:
+            raise OkumaHatasi(f"“{ad}” ürünü iki kez yazılmış. Ürün adları farklı olmalı.")
+        urunler[sade(ad)] = {"urun": ad, "birim": ad_al(u, r, b["birim"]), "siparis": ad_al(u, r, b["siparis no"]), "kdv": d["kdv %"],
+                             "satislar": [{"ad": ad, "adet": d["miktar"], "fiyat": d["satis fiyati"]}],
+                             "giderler": {g: d[k] for k, g in DOKUM_GIDER.items() if d[k]}, "kalemler": []}
+    b = sutunlar(m, 1, ("urun", "malzeme", "miktar", "birim", "birim fiyati"))
+    for r in range(2, m.son + 1):
+        urun, ad, miktar, fiyat = ad_al(m, r, b["urun"]), ad_al(m, r, b["malzeme"]), sayi_al(m, r, b["miktar"], "miktar"), sayi_al(m, r, b["birim fiyati"], "birim fiyati")
+        if not (urun or ad or miktar or fiyat):
+            continue
+        if sade(urun) not in urunler:
+            raise OkumaHatasi(f"“{m.ad}” sayfası, {r}. satır: “{urun}” adlı ürün Ürünler sayfasında yok.")
+        urunler[sade(urun)]["kalemler"].append({"ad": ad, "miktar": miktar, "birim": ad_al(m, r, b["birim"]), "fiyat": fiyat})
+    if not urunler:
+        raise OkumaHatasi("Dosyada ürün yok.")
+    ay = u.al(2, "B")
+    return {"ad": ad_al(u, 1, 1), "ay": gun(ay)[:7] if isinstance(ay, float) else yazi(ay), "urunler": list(urunler.values())}
+
+
+def oku(veri):
+    """Kitaptaki bütün atölyeler: [{ad, tur, sef, tarih, grup, fiyatKdvli, hedef, pusulalar}], imza sahipleri."""
+    kitap = sayfalar(veri)
+    if dokum_mu(kitap):
+        raise OkumaHatasi("Bu, tek atölyenin dökümü. O atölyenin sayfasındaki “Excel'den al” düğmesiyle alın.")
+    atolyeler = {}
+    for s in kitap:
+        p = pusula_oku(s)
+        if not p:
+            continue
+        a = atolyeler.setdefault(sade(p["atolye"]), {"ad": p["atolye"], "tur": p["tur"], "sef": p["sef"], "tarih": p["tarih"], "grup": p["grup"], "pusulalar": []})
+        a["pusulalar"].append({**p["pusula"], "no": p["no"]})
+    if not atolyeler:
+        raise OkumaHatasi("Bu dosyada maliyet pusulası bulunamadı.")
+    giris = next((s for s in kitap if sade(s.ad) == "veri girisi"), None)
+    haric = bool(giris and giris.bul(lambda t: t == "kdvsiz fiyat"))  # tekstil fiyatları KDV hariç yazılıyor
+    imza = {}
+    for s in kitap[:1]:
+        for (r, c), v in s.h.items():
+            for unvan, anahtar in (("isyurdu muduru", "mudur"), ("tasinir kayit yetkilisi", "tasinir")):
+                if sade(v) == unvan and yazi(s.h.get((r - 1, c))):
+                    imza[anahtar] = yazi(s.h.get((r - 1, c)))
+    h = hedefler(kitap)
+    for a in atolyeler.values():
+        a["fiyatKdvli"], a["hedef"] = not haric, h if len(atolyeler) == 1 else {}
+        a["pusulalar"].sort(key=lambda p: p["no"])
+        adlar = [sade(p["urun"]) for p in a["pusulalar"]]
+        for p in a["pusulalar"]:  # aynı başlığı taşıyan iki sayfa sayfa adıyla ayrılır
+            if adlar.count(sade(p["urun"])) > 1:
+                p["urun"] = f"{p['urun']} ({p['sayfa']})" if sade(p["sayfa"]) != sade(p["urun"]) else p["urun"]
+                if a["tur"] == "mal":
+                    p["satislar"][0]["ad"] = p["urun"]
+    sonuc, no = [], 1
+    for a in atolyeler.values():
+        if a["tur"] == "hizmet":
+            a = urunlere_ayir(a, no)
+            no += len(a["pusulalar"])
+        sonuc.append(a)
+    return sonuc, imza

@@ -1,0 +1,515 @@
+"""İşyurdu Maliyet: yerel sunucu ve kayıtlar. Yalnız 127.0.0.1 üzerinde çalışır; kayıtlar yandaki Veri klasöründedir."""
+import json
+import math
+import os
+import re
+import sqlite3
+import sys
+import threading
+import time
+import traceback
+from contextlib import closing
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
+
+import disaaktar
+import okuyucu
+
+UYGULAMA, SURUM = "isyurdu-maliyet", "1.6"
+KAYNAK = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "web"
+KOK = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+VERI = Path(os.environ.get("MALIYET_VERI") or KOK / "Veri")
+YEDEKLER = VERI / "Yedekler"
+EN_BUYUK = 50 * 1024 * 1024
+GIDERLER = tuple(a for _, a in okuyucu.GIDER_ESLE if a != "malzeme")
+GIDERLER = tuple(dict.fromkeys(GIDERLER))
+AYLAR = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+SEMA = """
+CREATE TABLE IF NOT EXISTS donem (id INTEGER PRIMARY KEY AUTOINCREMENT, ay TEXT NOT NULL UNIQUE, tarih TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS atolye (id INTEGER PRIMARY KEY AUTOINCREMENT, donem_id INTEGER NOT NULL REFERENCES donem(id) ON DELETE CASCADE,
+  sira INTEGER NOT NULL DEFAULT 0, veri TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pusula (id INTEGER PRIMARY KEY AUTOINCREMENT, atolye_id INTEGER NOT NULL REFERENCES atolye(id) ON DELETE CASCADE,
+  sira INTEGER NOT NULL DEFAULT 0, veri TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ayar (anahtar TEXT PRIMARY KEY, deger TEXT NOT NULL);
+"""
+KILIT = threading.RLock()
+
+
+class Hata(Exception):
+    """Kullanıcıya olduğu gibi gösterilecek hata."""
+
+
+def baglan(yol=None):
+    b = sqlite3.connect(yol or VERI / "maliyet.db", timeout=10)
+    b.row_factory = sqlite3.Row
+    b.execute("PRAGMA foreign_keys = ON")
+    return b
+
+
+def yedekle(ad):
+    hedef = YEDEKLER / f"{ad}.db"
+    with closing(baglan()) as b, closing(sqlite3.connect(hedef)) as h:
+        b.backup(h)
+    return hedef
+
+
+def an():
+    return f"{datetime.now():%Y-%m-%d-%H%M%S-%f}"[:-3]
+
+
+def yukselt():
+    """Eski kayıtlardaki hizmet atölyelerini bir kez ürün düzenine çevirir; önce yedek alır."""
+    with closing(baglan()) as b, b:
+        if b.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        hizmet = [(x, v) for x in b.execute("SELECT * FROM atolye ORDER BY donem_id, sira, id").fetchall() if (v := json.loads(x["veri"]))["tur"] == "hizmet"]
+        if hizmet:
+            yedekle(f"urun-duzeni-oncesi-{an()}")
+        sirada = {}
+        for x, v in hizmet:
+            ps = [json.loads(p["veri"]) for p in b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (x["id"],))]
+            a = okuyucu.urunlere_ayir({**v, "pusulalar": ps}, sirada.get(x["donem_id"], 1))
+            ps = a.pop("pusulalar")
+            sirada[x["donem_id"]] = sirada.get(x["donem_id"], 1) + len(ps)
+            b.execute("UPDATE atolye SET veri=? WHERE id=?", (yaz(a), x["id"]))
+            b.execute("DELETE FROM pusula WHERE atolye_id=?", (x["id"],))
+            b.executemany("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", [(x["id"], i, yaz(p)) for i, p in enumerate(ps)])
+        b.execute("PRAGMA user_version=1")
+
+
+def hazirla():
+    YEDEKLER.mkdir(parents=True, exist_ok=True)
+    with closing(baglan()) as b, b:
+        b.executescript(SEMA)
+    yukselt()
+    if not (YEDEKLER / f"gunluk-{date.today()}.db").exists():
+        yedekle(f"gunluk-{date.today()}")
+        for eski in sorted(YEDEKLER.glob("gunluk-*.db"))[:-14]:
+            eski.unlink()
+
+
+# ---------- doğrulama ----------
+
+def metin(v, en_cok=200):
+    return " ".join(str(v or "").split())[:en_cok]
+
+
+def sayi(v, etiket, eksi=False):
+    try:
+        x = float(v or 0)
+    except (TypeError, ValueError):
+        raise Hata(f"{etiket} sayı olmalı.")
+    if not math.isfinite(x) or abs(x) > 1e12:
+        raise Hata(f"{etiket} geçerli değil.")
+    if x < 0 and not eksi:
+        raise Hata(f"{etiket} eksi olamaz.")
+    return x
+
+
+def giderleri_al(v):
+    return {k: x for k in GIDERLER if (x := sayi((v or {}).get(k), "Gider tutarı"))}
+
+
+def pusula_al(v):
+    p = {"urun": metin(v.get("urun")), "birim": metin(v.get("birim"), 30) or "Adet", "siparis": metin(v.get("siparis"), 30),
+         "no": int(sayi(v.get("no"), "Sıra no")), "sayfa": metin(v.get("sayfa")), "kdv": sayi(v.get("kdv"), "KDV oranı"),
+         "kalemler": [{"ad": metin(k.get("ad")), "miktar": sayi(k.get("miktar"), "Miktar"), "birim": metin(k.get("birim"), 20), "fiyat": sayi(k.get("fiyat"), "Birim fiyatı")}
+                      for k in v.get("kalemler") or []],
+         "giderler": giderleri_al(v.get("giderler")), "kodlar": {metin(k, 20): metin(d, 40) for k, d in (v.get("kodlar") or {}).items()},
+         "satislar": [{"ad": metin(s.get("ad")), "adet": sayi(s.get("adet"), "Adet"), "fiyat": sayi(s.get("fiyat"), "Satış fiyatı")} for s in v.get("satislar") or []]}
+    p["recete"] = [x for r in v.get("recete") or [] if (x := {"ad": metin(r.get("ad")), "birim": metin(r.get("birim"), 20), "basi": sayi(r.get("basi"), "Reçete miktarı"), "paket": sayi(r.get("paket"), "Paket miktarı")})["ad"]]
+    p["kalemler"] = [k for k in p["kalemler"] if k["ad"] or k["miktar"] or k["fiyat"]]
+    if not p["urun"]:
+        raise Hata("Ürün ya da hizmet adı boş olamaz.")
+    if any(not k["ad"] for k in p["kalemler"]):
+        raise Hata("Miktarı ya da fiyatı yazılan malzemenin adı boş olamaz.")
+    if p["kdv"] > 100:
+        raise Hata("KDV oranı 100'den büyük olamaz.")
+    return p
+
+
+def atolye_al(v):
+    a = {"ad": metin(v.get("ad")), "tur": v.get("tur"), "sef": metin(v.get("sef")), "grup": int(sayi(v.get("grup"), "Sıra no")),
+         "fiyatKdvli": bool(v.get("fiyatKdvli", True)), "hedef": giderleri_al(v.get("hedef"))}
+    if not a["ad"]:
+        raise Hata("Atölye adı boş olamaz.")
+    if a["tur"] not in ("mal", "hizmet"):
+        raise Hata("Atölye türü seçilmeli.")
+    return a
+
+
+# ---------- kayıtlar ----------
+
+def tek(b, tablo, kid):
+    s = b.execute(f"SELECT * FROM {tablo} WHERE id=?", (int(kid or 0),)).fetchone()
+    if not s:
+        raise Hata("Kayıt bulunamadı; silinmiş olabilir.")
+    return s
+
+
+def ay_adi(ay):
+    return f"{AYLAR[int(ay[5:]) - 1]} {ay[:4]}"
+
+
+def durum():
+    with closing(baglan()) as b:
+        return {"surum": SURUM, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
+                "ayar": {r["anahtar"]: r["deger"] for r in b.execute("SELECT * FROM ayar")}}
+
+
+def donem_oku(b, kid):
+    d = {**dict(tek(b, "donem", kid)), "atolyeler": []}
+    d["ad"] = ay_adi(d["ay"])
+    for a in b.execute("SELECT * FROM atolye WHERE donem_id=? ORDER BY sira, id", (d["id"],)).fetchall():
+        p = [{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (a["id"],))]
+        d["atolyeler"].append({**json.loads(a["veri"]), "id": a["id"], "pusulalar": p})
+    return d
+
+
+def yaz(v):
+    return json.dumps(v, ensure_ascii=False)
+
+
+def atolye_ekle(b, donem, a, pusulalar):
+    sira = b.execute("SELECT COALESCE(MAX(sira),0)+1 FROM atolye WHERE donem_id=?", (donem,)).fetchone()[0]
+    kid = b.execute("INSERT INTO atolye (donem_id, sira, veri) VALUES (?,?,?)", (donem, sira, yaz(a))).lastrowid
+    b.executemany("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", [(kid, i, yaz(p)) for i, p in enumerate(pusulalar)])
+    return kid
+
+
+def donem_ac(b, ay):
+    if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", ay or ""):
+        raise Hata("Ay seçilmeli.")
+    y, a = map(int, ay.split("-"))
+    son = (date(y + a // 12, a % 12 + 1, 1).toordinal()) - 1
+    return b.execute("INSERT INTO donem (ay, tarih) VALUES (?,?)", (ay, date.fromordinal(son).isoformat())).lastrowid
+
+
+def yeni_donem(b, v):
+    ay = v.get("ay")
+    if b.execute("SELECT 1 FROM donem WHERE ay=?", (ay,)).fetchone():
+        raise Hata("Bu ay zaten var.")
+    kid = donem_ac(b, ay)
+    if v.get("kaynak"):  # ürünler, malzeme adları ve fiyatlar gelir; miktar, adet ve gider sıfırlanır
+        for a in donem_oku(b, v["kaynak"])["atolyeler"]:
+            ps = []
+            for p in a.pop("pusulalar"):
+                p.pop("id")
+                gorulen, kalemler = set(), []
+                for k in p["kalemler"]:
+                    if (k["ad"], k["birim"], k["fiyat"]) not in gorulen:
+                        gorulen.add((k["ad"], k["birim"], k["fiyat"]))
+                        kalemler.append({**k, "miktar": 0})
+                ps.append({**p, "kalemler": kalemler, "giderler": {}, "siparis": "", "satislar": [{**s, "adet": 0} for s in p["satislar"]]})
+            a.pop("id")
+            atolye_ekle(b, kid, {**a, "hedef": {}}, ps)
+    return kid
+
+
+def donem_tarih(b, v):
+    d = tek(b, "donem", v.get("id"))
+    try:
+        t = date.fromisoformat(v.get("tarih") or "")
+    except ValueError:
+        raise Hata("Geçerli bir tarih girin.")
+    b.execute("UPDATE donem SET tarih=? WHERE id=?", (t.isoformat(), d["id"]))
+    return d["id"]
+
+
+def atolye_kaydet(b, v):
+    a = atolye_al(v)
+    if v.get("id"):
+        eski = tek(b, "atolye", v["id"])
+        if json.loads(eski["veri"])["tur"] != a["tur"] and b.execute("SELECT 1 FROM pusula WHERE atolye_id=?", (eski["id"],)).fetchone():
+            raise Hata("Pusulası olan atölyenin türü değiştirilemez.")
+        donem = eski["donem_id"]
+    else:
+        donem = tek(b, "donem", v.get("donem_id"))["id"]
+    for x in b.execute("SELECT * FROM atolye WHERE donem_id=?", (donem,)):
+        if x["id"] != v.get("id") and okuyucu.sade(json.loads(x["veri"])["ad"]) == okuyucu.sade(a["ad"]):
+            raise Hata("Bu adda bir atölye bu ayda zaten var.")
+    if v.get("id"):
+        b.execute("UPDATE atolye SET veri=? WHERE id=?", (yaz(a), v["id"]))
+        return v["id"]
+    return atolye_ekle(b, donem, a, [])
+
+
+def pusula_kaydet(b, v):
+    p = pusula_al(v)
+    if v.get("id"):
+        tek(b, "pusula", v["id"])
+        b.execute("UPDATE pusula SET veri=? WHERE id=?", (yaz(p), v["id"]))
+        return v["id"]
+    a = tek(b, "atolye", v.get("atolye_id"))
+    sira = b.execute("SELECT COALESCE(MAX(sira),0)+1 FROM pusula WHERE atolye_id=?", (a["id"],)).fetchone()[0]
+    return b.execute("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", (a["id"], sira, yaz(p))).lastrowid
+
+
+def dagitim_kaydet(b, v):
+    """Atölyenin toplam giderini ve ürünlere düşen payları birlikte yazar."""
+    a = tek(b, "atolye", v.get("atolye_id"))
+    veri = json.loads(a["veri"])
+    veri["hedef"] = giderleri_al(v.get("hedef"))
+    b.execute("UPDATE atolye SET veri=? WHERE id=?", (yaz(veri), a["id"]))
+    for kid, g in (v.get("giderler") or {}).items():
+        p = tek(b, "pusula", kid)
+        if p["atolye_id"] != a["id"]:
+            raise Hata("Ürün bu atölyeye ait değil.")
+        b.execute("UPDATE pusula SET veri=? WHERE id=?", (yaz({**json.loads(p["veri"]), "giderler": giderleri_al(g)}), p["id"]))
+    return a["id"]
+
+
+def ayar_kaydet(b, v):
+    for k in ("mudur", "tasinir"):
+        b.execute("INSERT INTO ayar VALUES (?,?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (k, metin(v.get(k))))
+    return 0
+
+
+def sil(b, v):
+    if v.get("tur") not in ("donem", "atolye", "pusula"):
+        raise Hata("Silinecek kayıt belli değil.")
+    s = tek(b, v["tur"], v.get("id"))
+    yedekle(f"silme-oncesi-{an()}")
+    b.execute(f"DELETE FROM {v['tur']} WHERE id=?", (s["id"],))
+    return s["id"]
+
+
+def excel_oku(govde):
+    try:
+        return okuyucu.oku(govde)
+    except okuyucu.OkumaHatasi as e:
+        raise Hata(str(e))
+
+
+def excel_bak(govde):
+    """Kaydetmeden önce ne geleceğini gösterir."""
+    atolyeler, _ = excel_oku(govde)
+    sonuc = []
+    with closing(baglan()) as b:
+        for a in atolyeler:
+            var = [json.loads(x["veri"])["ad"] for x in b.execute("SELECT a.veri FROM atolye a JOIN donem d ON d.id=a.donem_id WHERE d.ay=?", (a["tarih"][:7],))]
+            sonuc.append({"ad": a["ad"], "ay": a["tarih"] and ay_adi(a["tarih"][:7]), "urun": len(a["pusulalar"]),
+                          "var": okuyucu.sade(a["ad"]) in map(okuyucu.sade, var)})
+    return sonuc
+
+
+def excel_al(govde):
+    """Dosyadaki atölyeleri kendi tarihindeki aya yazar. Aynı atölye o ayda varsa yerine geçer; önce yedek alınır."""
+    atolyeler, imza = excel_oku(govde)
+    if any(not a["tarih"] for a in atolyeler):
+        raise Hata("Dosyada pusula tarihi bulunamadı.")
+    yedekle(f"aktarma-oncesi-{an()}")
+    with closing(baglan()) as b, b:
+        for a in atolyeler:
+            ay = a["tarih"][:7]
+            d = b.execute("SELECT id FROM donem WHERE ay=?", (ay,)).fetchone()
+            kid = d["id"] if d else donem_ac(b, ay)
+            b.execute("UPDATE donem SET tarih=? WHERE id=?", (a["tarih"], kid))
+            veri, ps = atolye_al(a), [pusula_al(p) for p in a["pusulalar"]]
+            eski = next((x for x in b.execute("SELECT * FROM atolye WHERE donem_id=?", (kid,)).fetchall()
+                         if okuyucu.sade(json.loads(x["veri"])["ad"]) == okuyucu.sade(a["ad"])), None)
+            yeni = atolye_ekle(b, kid, veri, ps)
+            if eski:
+                b.execute("DELETE FROM atolye WHERE id=?", (eski["id"],))
+                b.execute("UPDATE atolye SET sira=? WHERE id=?", (eski["sira"], yeni))
+        for k, d in imza.items():
+            b.execute("INSERT INTO ayar VALUES (?,?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (k, metin(d)))
+    return {"donem": kid, "atolye": len(atolyeler), "urun": sum(len(a["pusulalar"]) for a in atolyeler)}
+
+
+def atolye_dosyasi(b, kid, govde):
+    """Dosyadan yalnız açık olan atölyeyi çıkarır: kurumun pusula Excel'i ya da programın kendi dökümü."""
+    x = tek(b, "atolye", kid)
+    eski, ay = json.loads(x["veri"]), tek(b, "donem", x["donem_id"])["ay"]
+    ps = [json.loads(p["veri"]) for p in b.execute("SELECT veri FROM pusula WHERE atolye_id=? ORDER BY sira, id", (x["id"],))]
+    try:
+        kitap = okuyucu.sayfalar(govde)
+        dokum = okuyucu.dokum_oku(kitap) if okuyucu.dokum_mu(kitap) else None
+    except okuyucu.OkumaHatasi as e:
+        raise Hata(str(e))
+    liste = [{"ad": dokum["ad"], "ay": dokum["ay"]}] if dokum else [{**a, "ay": a["tarih"][:7]} for a in excel_oku(govde)[0]]
+    a = next((a for a in liste if okuyucu.sade(a["ad"]) == okuyucu.sade(eski["ad"])), None)
+    if not a:
+        raise Hata(f"Bu dosyada {eski['ad']} yok. Dosyadaki: {', '.join(a['ad'] for a in liste)}.")
+    if a["ay"] != ay:
+        dosya_ayi = ay_adi(a["ay"]) if re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", a["ay"]) else a["ay"] or "yazılmamış"
+        raise Hata(f"Dosyadaki ay {dosya_ayi}, açık olan ay {ay_adi(ay)}. Doğru aya geçin ya da dosyadaki ayı düzeltin.")
+    if not dokum:
+        return x, eski, ps, atolye_al(a), [pusula_al(p) for p in a["pusulalar"]]
+    if eski["tur"] != "mal":
+        raise Hata("Hizmet (Ek-38) türündeki atölye bu dökümden geri alınamaz.")
+    # Dökümde olmayan bilgiler (sıra no, hesap kodları, reçete, sayfa) eldeki üründen gelir.
+    bilinen, yeni, no = {okuyucu.sade(p["urun"]): p for p in ps}, [], max((p["no"] for p in ps), default=0)
+    for p in dokum["urunler"]:
+        e = bilinen.get(okuyucu.sade(p["urun"]))
+        if not e:
+            no += 1
+            e = {"no": no, "kodlar": ps[0]["kodlar"] if ps else {}}
+        yeni.append(pusula_al({**e, **p}))
+    return x, eski, ps, eski, yeni
+
+
+def atolye_bak(kid, govde):
+    with closing(baglan()) as b:
+        x, eski, ps, _, yeni = atolye_dosyasi(b, kid, govde)
+        once, sonra = ({okuyucu.sade(p["urun"]): p["urun"] for p in l} for l in (ps, yeni))
+        return {"ad": eski["ad"], "ay": ay_adi(tek(b, "donem", x["donem_id"])["ay"]), "urun": len(yeni),
+                "eklenecek": [d for k, d in sonra.items() if k not in once], "silinecek": [d for k, d in once.items() if k not in sonra]}
+
+
+def atolye_al_excel(kid, govde):
+    """Yalnız bu atölyenin ürünlerini dosyadakilerle değiştirir; öbür atölyelere, tarihe ve imzalara dokunmaz."""
+    with closing(baglan()) as b, b:
+        x, _, _, veri, yeni = atolye_dosyasi(b, kid, govde)
+        yedekle(f"aktarma-oncesi-{an()}")
+        b.execute("UPDATE atolye SET veri=? WHERE id=?", (yaz(veri), x["id"]))
+        b.execute("DELETE FROM pusula WHERE atolye_id=?", (x["id"],))
+        b.executemany("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", [(x["id"], i, yaz(p)) for i, p in enumerate(yeni)])
+    return {"id": x["id"], "urun": len(yeni)}
+
+
+def yedekten_don(govde):
+    gecici = VERI / "gelen-yedek.db"
+    gecici.write_bytes(govde)
+    try:
+        with closing(baglan(gecici)) as g:
+            if g.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise Hata("Yedek dosyası bozuk.")
+            for t, alan in (("donem", "tarih"), ("atolye", "veri"), ("pusula", "veri"), ("ayar", "deger")):
+                g.execute(f"SELECT {alan} FROM {t} LIMIT 1")
+            yedekle(f"geri-donus-oncesi-{an()}")
+            with closing(baglan()) as b:
+                g.backup(b)
+        yukselt()
+    except sqlite3.Error:
+        raise Hata("Bu dosya İşyurdu Maliyet yedeği değil.")
+    finally:
+        gecici.unlink(missing_ok=True)
+
+
+KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "ayar": ayar_kaydet, "sil": sil}
+SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"),
+         "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
+
+
+class Istek(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    son_ses, kapanis = time.time(), None
+
+    def log_message(self, *a):
+        pass
+
+    def yanit(self, govde, tur="application/json; charset=utf-8", kod=200, ek=None):
+        if not isinstance(govde, bytes):
+            govde = json.dumps(govde, ensure_ascii=False).encode()
+        self.send_response(kod)
+        for k, d in {"Content-Type": tur, "Content-Length": str(len(govde)), "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Cache-Control": "no-store", **(ek or {})}.items():
+            self.send_header(k, d)
+        self.end_headers()
+        self.wfile.write(govde)
+
+    def indir(self, govde, ad, tur):
+        self.yanit(govde, tur, ek={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(ad)}"})
+
+    def calistir(self, isle):
+        # Başka bir web sitesinin bu adrese istek göndermesini engeller.
+        yerel, kaynak = f"127.0.0.1:{self.server.server_port}", self.headers.get("Origin")
+        if self.headers.get("Host") != yerel or (kaynak and kaynak != f"http://{yerel}"):
+            self.close_connection = True
+            return self.yanit({"hata": "İzin yok"}, kod=403)
+        try:
+            with KILIT:
+                isle()
+        except Hata as e:
+            self.yanit({"hata": str(e)}, kod=400)
+        except (ConnectionError, TimeoutError):
+            pass
+        except Exception:
+            with open(VERI / "hata.log", "a", encoding="utf-8") as f:
+                f.write(f"{datetime.now()}\n{traceback.format_exc()}\n")
+            self.yanit({"hata": "Beklenmeyen bir hata oldu. Ayrıntı Veri\\hata.log dosyasında."}, kod=500)
+
+    def do_GET(self):
+        self.calistir(self.oku)
+
+    def do_POST(self):
+        self.govde, boy = None, int(self.headers.get("Content-Length") or 0)
+        if boy <= EN_BUYUK:
+            self.govde = self.rfile.read(boy)
+        else:
+            self.close_connection = True
+        self.calistir(self.isle)
+
+    def oku(self):
+        u = urlparse(self.path)
+        s = {k: d[0] for k, d in parse_qs(u.query).items()}
+        if u.path in SABIT:
+            ad, tur = SABIT[u.path]
+            return self.yanit((KAYNAK / ad).read_bytes(), tur if tur == "image/png" else tur + "; charset=utf-8")
+        if u.path == "/api/kimlik":
+            return self.yanit({"uygulama": UYGULAMA, "konum": str(VERI)})
+        if u.path == "/api/durum":
+            return self.yanit(durum())
+        if u.path in ("/api/donem", "/api/disa"):
+            with closing(baglan()) as b:
+                d = donem_oku(b, s.get("id"))
+            if u.path == "/api/donem":
+                return self.yanit(d)
+            return self.indir(disaaktar.excel(d), f"İşyurdu Maliyet {d['ad']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        if u.path == "/api/atolyedisa":
+            with closing(baglan()) as b:
+                x = tek(b, "atolye", s.get("id"))
+                d = donem_oku(b, x["donem_id"])
+            a = next(a for a in d["atolyeler"] if a["id"] == x["id"])
+            ad = re.sub(r'[\\/:*?"<>|]', " ", a["ad"].replace(" ATÖLYESİ", "")).strip()
+            return self.indir(disaaktar.atolye_excel(a, d["ay"]), f"{ad} {d['ad']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        if u.path == "/api/yedek":
+            y = yedekle(f"elle-{an()}")
+            return self.indir(y.read_bytes(), f"İşyurdu Maliyet Yedek {datetime.now():%Y-%m-%d %H%M}.db", "application/octet-stream")
+        self.yanit({"hata": "Sayfa bulunamadı"}, kod=404)
+
+    def isle(self):
+        u = urlparse(self.path)
+        yol, kid = u.path, parse_qs(u.query).get("id", [0])[0]
+        if self.govde is None:
+            raise Hata("Dosya 50 MB'den büyük olamaz.")
+        if yol == "/api/ses":
+            Istek.son_ses, Istek.kapanis = time.time(), None
+            return self.yanit({})
+        if yol == "/api/kapandi":
+            Istek.kapanis = time.time()
+            return self.yanit({})
+        if yol == "/api/excelbak":
+            return self.yanit(excel_bak(self.govde))
+        if yol == "/api/excelal":
+            return self.yanit(excel_al(self.govde))
+        if yol == "/api/atolyebak":
+            return self.yanit(atolye_bak(kid, self.govde))
+        if yol == "/api/atolyeal":
+            return self.yanit(atolye_al_excel(kid, self.govde))
+        if yol == "/api/yedektendon":
+            yedekten_don(self.govde)
+            return self.yanit({})
+        kaydet = KAYDET.get(yol.removeprefix("/api/"))
+        if not kaydet:
+            return self.yanit({"hata": "Sayfa bulunamadı"}, kod=404)
+        v = json.loads(self.govde or b"{}")
+        with closing(baglan()) as b, b:
+            kid = kaydet(b, v)
+        self.yanit({"id": kid})
+
+
+class Sunucu(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # Windows'ta ikinci kopyanın aynı kapıyı almasını önler
+
+
+def sunucu_ac(ilk=47653):
+    for kapi in range(ilk, ilk + 10):
+        try:
+            return Sunucu(("127.0.0.1", kapi), Istek)
+        except OSError:
+            continue
+    raise RuntimeError("Boş bağlantı noktası bulunamadı.")

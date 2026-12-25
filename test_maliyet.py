@@ -1,0 +1,184 @@
+"""Uydurma veriyle denemeler. Çalıştırma: python -B test_maliyet.py"""
+import io
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+GECICI = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["MALIYET_VERI"] = GECICI.name
+
+import openpyxl
+
+import okuyucu
+import sunucu
+
+
+def ornek_excel(haric=False, miktar=100, malzeme2="1.633,66"):
+    k = openpyxl.Workbook()
+    g = k.active
+    g.title = "VERİ GİRİŞİ"
+    g["C9"] = "KDVSİZ fiyat" if haric else "fiyat"
+    s = k.create_sheet("ÜRÜN A")
+    for h, v in {"AH4": "Cilt :", "AI4": datetime(2026, 8, 31), "AH5": "Sıra No :", "AI5": 9, "AK5": 3, "B6": "MALİYET PUSULASI", "B7": "(Mal)", "AG9": "Sipariş Fişi No:", "AI9": 12,
+                 "B10": "Müşterinin Adı :", "C10": "DENEME ATÖLYESİ", "B12": "Kullanılan Hammadde ve Yapılan Masraflar",
+                 "B13": "UN", "M13": 2, "S13": "KG", "Y13": 10, "B14": "YAĞ", "M14": 1, "S14": "AD", "Y14": malzeme2,
+                 "B20": "BEYAN", "B21": "ÜRÜN A", "M21": miktar, "B22": "710- Direkt İlk Madde ve Malzeme Giderleri", "B23": "720.01 (Hükümlü Ücretleri )", "AI23": 300,
+                 "B24": "730.07 (Amortisman )", "AI24": 5.5, "B25": "151.11 (Yarı Mamül Kullanımı )", "AI25": 40, "B26": "Maliyet Bedeli (710)", "AI26": 1999.16,
+                 "AP22": "Satış Toplamı", "AQ22": 22, "AR25": "kdvsiz", "AS25": "=AS22/1.1", "C28": miktar, "H28": "Bağ", "AF31": "Örnek ŞEF", "AF32": "Atölye Şefi"}.items():
+        s[h] = v
+    c = io.BytesIO()
+    k.save(c)
+    return c.getvalue()
+
+
+class Okuma(unittest.TestCase):
+    def test_pusula(self):
+        (a,), _ = okuyucu.oku(ornek_excel())
+        p = a["pusulalar"][0]
+        self.assertEqual((a["ad"], a["tur"], a["sef"], a["tarih"], a["fiyatKdvli"], a["grup"]), ("DENEME ATÖLYESİ", "mal", "Örnek ŞEF", "2026-08-31", True, 9))
+        self.assertEqual([k["fiyat"] for k in p["kalemler"]], [10, 1633.66])  # yazı olarak girilmiş fiyat da okunur
+        self.assertEqual(p["giderler"], {"ucret": 300, "amortisman": 5.5, "yarimamul": 40})
+        self.assertEqual((p["kdv"], p["birim"], p["siparis"], p["satislar"]), (10, "Bağ", "12", [{"ad": "ÜRÜN A", "adet": 100, "fiyat": 22}]))
+        self.assertFalse(okuyucu.oku(ornek_excel(haric=True))[0][0]["fiyatKdvli"])
+
+    def test_urunlere_ayir(self):
+        p = {"urun": "ORTAK", "birim": "Adet", "no": 1, "kdv": 10, "siparis": "5", "kodlar": {"malzeme": "740"}, "giderler": {"ucret": 100.01, "amortisman": 0.05},
+             "kalemler": [{"ad": "UN", "miktar": 0.6, "birim": "KG", "fiyat": 7}, {"ad": "TUZ", "miktar": 1, "birim": "AD", "fiyat": 3}, {"ad": "YAĞ", "miktar": 0, "birim": "LT", "fiyat": 9}],
+             "satislar": [{"ad": "A", "adet": 1, "fiyat": 10}, {"ad": "B", "adet": 2, "fiyat": 10}, {"ad": "C", "adet": 0, "fiyat": 10}, {"ad": "D", "adet": 4, "fiyat": 10}]}
+        a = okuyucu.urunlere_ayir({"ad": "X", "tur": "hizmet", "pusulalar": [p]}, 4)
+        self.assertEqual((a["tur"], [(q["urun"], q["no"], q["kdv"]) for q in a["pusulalar"]], a["hedef"]), ("mal", [("A", 4, 10), ("B", 5, 10), ("C", 6, 10), ("D", 7, 10)], p["giderler"]))
+        for g, t in p["giderler"].items():
+            self.assertAlmostEqual(sum(q["giderler"].get(g, 0) for q in a["pusulalar"]), t, 9)
+        for i, k in enumerate(p["kalemler"]):
+            self.assertAlmostEqual(sum(q["kalemler"][i]["miktar"] for q in a["pusulalar"]), k["miktar"], 9)
+        self.assertEqual((a["pusulalar"][2]["giderler"], a["pusulalar"][2]["kalemler"][0]["miktar"]), ({}, 0))  # satılmayan ürün maliyet almaz
+        tek = okuyucu.urunlere_ayir({"ad": "X", "tur": "hizmet", "pusulalar": [{**p, "satislar": p["satislar"][2:3]}]})["pusulalar"]
+        self.assertEqual((len(tek), tek[0]["giderler"], [k["miktar"] for k in tek[0]["kalemler"]]), (1, p["giderler"], [0.6, 1, 0]))
+
+    def test_bozuk(self):
+        for v in (b"", b"abc", b"PK\x03\x04bozuk"):
+            with self.assertRaises(okuyucu.OkumaHatasi):
+                okuyucu.oku(v)
+
+
+class Hesap(unittest.TestCase):
+    def test_js(self):
+        js = """
+        const H=require('./web/hesap.js'),e=require('assert'),y=(a,b)=>e(Math.abs(a-b)<1e-6,a+' '+b);
+        const p={kdv:10,kalemler:[{ad:'x',birim:'KG',miktar:3,fiyat:10}],giderler:{ucret:20,sgk:2,amortisman:1},satislar:[{ad:'u',adet:7,fiyat:11}]};
+        let h=H.pusula(p,{tur:'mal',fiyatKdvli:true}); y(h.maliyet,53); y(h.kdvsiz,70); y(h.kar,17); y(h.yuvarlak,7.58); y(h.amortismanFarki,.06);
+        y(H.pusula(p,{tur:'mal',fiyatKdvli:false}).kdvsiz,77);
+        y(H.yukari(9.49),9.49); y(H.yukari(29.35),29.35); y(H.yukari(29.3501),29.36);
+        const bos={...p,kalemler:[],giderler:{}}; const o=H.atolye({tur:'mal',fiyatKdvli:true,pusulalar:[p,bos]}).o; y(o.kar,17); e(o.eksik===1); y(o.eksikSatis,70);
+        for(const [t,a] of [[100,[1,1,1]],[10008.09,[3,7,11,0.1]],[0.02,[1,1,1]]]) y(H.dagit(t,a).reduce((x,z)=>x+z,0),t);
+        e.deepEqual(H.dagit(5,[0,0]),[0,0]); e.deepEqual(H.dagit(100,[1,0]),[100,0]);
+        const m=H.malzemeler([{ad:'A',pusulalar:[p]},{ad:'B',pusulalar:[{...p,kalemler:[{ad:'x',birim:'kg',miktar:1,fiyat:20}]}]}]); e(m.length===1&&m[0].miktar===4&&m[0].enaz===10&&m[0].encok===20&&m[0].yerler.length===2);
+        """
+        s = subprocess.run(["node", "-e", js], cwd=Path(__file__).parent, capture_output=True, encoding="utf-8")
+        self.assertEqual(s.returncode, 0, s.stderr)
+
+
+class Sunucu(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sunucu.hazirla()
+        cls.s = sunucu.sunucu_ac(47750)
+        threading.Thread(target=cls.s.serve_forever, daemon=True).start()
+        cls.kok = f"http://127.0.0.1:{cls.s.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.shutdown()
+        cls.s.server_close()
+
+    def iste(self, yol, govde=None, basliklar=None, ham=False):
+        if govde is not None and not isinstance(govde, bytes):
+            govde = json.dumps(govde).encode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.kok + yol, govde, basliklar or {})) as y:
+                v = y.read()
+                return v if ham else json.loads(v)
+        except urllib.error.HTTPError as e:
+            return {"kod": e.code, **json.loads(e.read())}
+
+    def test_akis(self):
+        self.assertFalse(self.iste("/api/excelbak", ornek_excel())[0]["var"])
+        r = self.iste("/api/excelal", ornek_excel())
+        self.assertEqual((r["atolye"], r["urun"]), (1, 1))
+        self.assertTrue(self.iste("/api/excelbak", ornek_excel())[0]["var"])
+        self.iste("/api/excelal", ornek_excel(miktar=50))  # aynı atölye ikinci kez eklenmez, yerine geçer
+        d = self.iste(f"/api/donem?id={r['donem']}")
+        self.assertEqual((d["ad"], len(d["atolyeler"])), ("Ağustos 2026", 1))
+        a = d["atolyeler"][0]
+        p = a["pusulalar"][0]
+        self.assertEqual(p["satislar"][0]["adet"], 50)
+
+        self.assertIn("eksi olamaz", self.iste("/api/pusula", {**p, "giderler": {"ucret": -1}})["hata"])
+        self.assertIn("sayı olmalı", self.iste("/api/pusula", {**p, "kdv": "x"})["hata"])
+        self.iste("/api/dagitim", {"atolye_id": a["id"], "hedef": {"ucret": 500}, "giderler": {p["id"]: {"ucret": 500}}})
+        a = self.iste(f"/api/donem?id={r['donem']}")["atolyeler"][0]
+        self.assertEqual((a["hedef"], a["pusulalar"][0]["giderler"]), ({"ucret": 500}, {"ucret": 500}))
+
+        # atölye dökümü: dökülen dosya aynen geri alınır; düzeltme, ekleme ve silme yansır
+        kid, once = a["id"], self.iste(f"/api/donem?id={r['donem']}")
+        ham = self.iste(f"/api/atolyedisa?id={kid}", ham=True)
+        self.assertEqual(self.iste(f"/api/atolyebak?id={kid}", ham), {"ad": a["ad"], "ay": "Ağustos 2026", "urun": 1, "eklenecek": [], "silinecek": []})
+        self.iste(f"/api/atolyeal?id={kid}", ham)
+        sade = lambda d: [{**x, "pusulalar": [{**p, "id": 0} for p in x["pusulalar"]]} for x in d["atolyeler"]]
+        self.assertEqual(sade(self.iste(f"/api/donem?id={r['donem']}")), sade(once))
+
+        def degis(f):
+            k = openpyxl.load_workbook(io.BytesIO(ham))
+            f(k["Ürünler"], k["Malzemeler"])
+            c = io.BytesIO()
+            k.save(c)
+            return c.getvalue()
+
+        def ekle(u, m):
+            u.insert_rows(7)
+            u["A7"], u["C7"], u["E7"], u["F7"], u["G7"] = "YENİ", 5, "1.250,50", 20, 7
+            m.append(["YENİ", "TUZ", 2, "KG", 3])
+        self.assertEqual(self.iste(f"/api/atolyebak?id={kid}", degis(ekle))["eklenecek"], ["YENİ"])
+        self.iste(f"/api/atolyeal?id={kid}", degis(ekle))
+        n = self.iste(f"/api/donem?id={r['donem']}")["atolyeler"][0]["pusulalar"][1]
+        self.assertEqual((n["no"], n["satislar"], n["giderler"], n["kalemler"]), (4, [{"ad": "YENİ", "adet": 5, "fiyat": 1250.5}], {"ucret": 7}, [{"ad": "TUZ", "miktar": 2, "birim": "KG", "fiyat": 3}]))
+        self.assertEqual(self.iste(f"/api/atolyebak?id={kid}", ham)["silinecek"], ["YENİ"])
+        for f, h in ((lambda u, m: u.__setitem__("B2", "2026-09"), "açık olan ay"), (lambda u, m: u.__setitem__("A1", "BAŞKA"), "Bu dosyada DENEME"), (lambda u, m: u.__setitem__("C6", "beş"), "okunamadı"),
+                     (lambda u, m: u.__setitem__("G6", -3), "eksi olamaz"), (lambda u, m: m.__setitem__("A2", "YOK"), "sayfasında yok"), (lambda u, m: u.__setitem__("G6", "=1+1"), "okunamadı")):
+            self.assertIn(h, self.iste(f"/api/atolyeal?id={kid}", degis(f))["hata"])
+        self.assertIn("tek atölyenin dökümü", self.iste("/api/excelbak", ham)["hata"])
+        self.iste(f"/api/atolyeal?id={kid}", ornek_excel())  # kurumun pusula Excel'i de aynı düğmeden alınır
+        self.assertEqual(self.iste(f"/api/donem?id={r['donem']}")["atolyeler"][0]["pusulalar"][0]["satislar"][0]["adet"], 100)
+
+        yeni = self.iste("/api/donem", {"ay": "2026-12", "kaynak": r["donem"]})["id"]
+        n = self.iste(f"/api/donem?id={yeni}")
+        q = n["atolyeler"][0]["pusulalar"][0]
+        self.assertEqual((n["tarih"], q["giderler"], q["satislar"][0]["adet"], q["satislar"][0]["fiyat"]), ("2026-12-31", {}, 0, 22))
+        self.assertEqual([(k["miktar"], k["fiyat"]) for k in q["kalemler"]], [(0, 10), (0, 1633.66)])
+        self.assertIn("zaten var", self.iste("/api/donem", {"ay": "2026-12"})["hata"])
+        self.assertIn("zaten var", self.iste("/api/atolye", {"donem_id": yeni, "ad": "deneme atölyesi", "tur": "mal"})["hata"])
+
+        k = openpyxl.load_workbook(io.BytesIO(self.iste(f"/api/disa?id={r['donem']}", ham=True)))
+        self.assertEqual(k.sheetnames, ["Çizelge", "DENEME", "Malzemeler"])
+
+        yedek = self.iste("/api/yedek", ham=True)
+        self.iste("/api/sil", {"tur": "donem", "id": yeni})
+        self.assertEqual(len(self.iste("/api/durum")["donemler"]), 1)
+        self.assertIn("yedeği değil", self.iste("/api/yedektendon", b"bozuk")["hata"])
+        self.assertEqual(len(self.iste("/api/durum")["donemler"]), 1)
+        self.iste("/api/yedektendon", yedek)
+        self.assertEqual(len(self.iste("/api/durum")["donemler"]), 2)
+
+    def test_disaridan_istek(self):
+        self.assertEqual(self.iste("/api/durum", basliklar={"Origin": "http://kotu.example"})["kod"], 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

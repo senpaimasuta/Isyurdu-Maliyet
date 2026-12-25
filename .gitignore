@@ -1,0 +1,5 @@
+Veri/
+*.db
+*.xlsx
+*.log
+__pycache__/
