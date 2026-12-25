@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>İşyurdu Maliyet</title>
+<script>try { if (localStorage.gorunum === "acik") document.documentElement.dataset.tema = "acik"; } catch {}</script>
+<link rel="icon" type="image/png" href="/logo.png">
+<link rel="stylesheet" href="/stil.css">
+</head>
+<body>
+<aside>
+  <div class="kunye"><div><img src="/logo.png" alt="T.C. Adalet Bakanlığı İşyurtları Kurumu logosu" width="60" height="60"><img src="/bayrak.svg" alt="Türk bayrağı" width="72" height="48"></div><strong>İşyurdu Maliyet</strong><small>Sinop E Tipi Kapalı ve Açık Ceza İnfaz Kurumu İşyurdu Müdürlüğü</small></div>
+  <nav id="menu" aria-label="Ana menü"></nav>
+  <p id="surum"></p>
+</aside>
+<div>
+  <header id="ust"><div><h1 id="baslik"></h1><p id="altbaslik"></p></div>
+    <div class="dugmeler"><label for="donem">Ay</label><select id="donem"></select><button id="ay-sil" class="tehlike" type="button" data-is="ay-sil" hidden>Ayı sil</button><button id="tema" type="button"></button></div></header>
+  <main id="sayfa" tabindex="-1"></main>
+</div>
+<dialog id="pencere"></dialog>
+<div id="bildirim" role="status" aria-live="polite"></div>
+<script src="/hesap.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

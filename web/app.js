@@ -1,0 +1,379 @@
+const H = Hesap, $ = s => document.querySelector(s);
+const kac = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const tl = x => x == null ? "" : (Math.abs(x) < 0.005 ? 0 : x).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tam = x => x.toLocaleString("tr-TR", { maximumFractionDigits: 0 });
+const sayiYaz = x => x ? x.toLocaleString("tr-TR", { maximumFractionDigits: 8 }) : "";
+const yuzde = x => x == null ? "" : (x < 0 ? "-%" : "%") + Math.abs(x * 100).toLocaleString("tr-TR", { maximumFractionDigits: 1 });
+const renk = x => x < -0.005 ? "eks" : "art";
+const kisaAd = ad => ad.replace(/ ATÖLYESİ$/i, "");
+const tarihYaz = t => t.split("-").reverse().join(".");
+
+// "1.633,66", "1633,66" ve "1633.66" aynı sayıdır; "1.500" bin beş yüzdür. Boş = 0, okunamayan = NaN.
+function sayiOku(s) {
+  s = s.trim().replace(/\s/g, "");
+  if (!s) return 0;
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+  return /^\d*\.?\d+$|^\d+\.$/.test(s) ? Number(s) : NaN;
+}
+
+let genel, ay, taslak = null, kirli = false, tumu = false;
+
+async function api(yol, govde) {
+  const y = await fetch("/api/" + yol, govde === undefined ? {} : { method: "POST", body: govde instanceof Blob ? govde : JSON.stringify(govde) }).catch(() => { throw Error("Programa ulaşılamıyor. Programı kapatıp yeniden açın."); });
+  const v = await y.json();
+  if (!y.ok) throw Error(v.hata || "İşlem yapılamadı.");
+  return v;
+}
+let bildirimSaati;
+function bildir(m, hatali) {
+  const b = $("#bildirim"); b.textContent = m; b.className = "acik" + (hatali ? " hatali" : "");
+  clearTimeout(bildirimSaati); bildirimSaati = setTimeout(() => b.className = "", hatali ? 7000 : 3000);
+}
+const dene = f => async (...a) => { try { return await f(...a); } catch (e) { bildir(e.message, true); } };
+
+async function yukle(donemId) {
+  genel = await api("durum");
+  const id = [donemId, ay?.id, Number(localStorage.maliyetAy)].find(i => genel.donemler.some(d => d.id === i)) || genel.donemler[0]?.id;
+  ay = id ? await api("donem?id=" + id) : null;
+  if (ay) localStorage.maliyetAy = ay.id;
+  $("#donem").innerHTML = genel.donemler.map(d => `<option value="${d.id}"${d.id === ay?.id ? " selected" : ""}>${d.ad}</option>`).join("") + `<option value="yeni">+ Yeni ay aç</option>`;
+}
+const yenile = async id => { await yukle(id); ciz(); };
+
+// ---------- pencere ----------
+function pencere(baslik, govde, dugme, isle, tehlike) {
+  const p = $("#pencere");
+  p.innerHTML = `<form><h2>${baslik}</h2>${govde}<div class="dugmeler"><button type="button" value="iptal">Vazgeç</button><button class="${tehlike ? "tehlike" : "birincil"}">${dugme}</button></div></form>`;
+  p.querySelector("[value=iptal]").onclick = () => p.close();
+  p.querySelector("form").onsubmit = dene(async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await isle(f, e.target); p.close(); });
+  p.showModal();
+}
+const alan = (ad, etiket, deger = "", ek = "") => `<label class="alan">${etiket}<input name="${ad}" value="${kac(deger)}" ${ek}></label>`;
+
+function yeniAy() {
+  const son = genel.donemler[0];
+  let y = new Date().getFullYear(), a = new Date().getMonth() + 1;
+  if (son) { [y, a] = son.ay.split("-").map(Number); if (++a > 12) { y++; a = 1; } }
+  pencere("Yeni ay aç", `${alan("ay", "Ay", `${y}-${String(a).padStart(2, "0")}`, 'type="month" required')}
+    ${genel.donemler.length ? `<label class="alan">Başlangıç<select name="kaynak">${genel.donemler.map(d => `<option value="${d.id}">${d.ad} ayındaki atölye ve ürünlerle başla</option>`).join("")}<option value="">Boş başla</option></select></label>
+    <p class="soluk">Ürünler, malzemeler ve fiyatlar gelir; miktarlar, satış adetleri ve giderler boş başlar.</p>` : ""}`,
+    "Ayı aç", async f => { const r = await api("donem", { ay: f.ay, kaynak: Number(f.kaynak) || null }); location.hash = "#/"; await yenile(r.id); });
+}
+
+function atolyePenceresi(a) {
+  pencere(a ? "Atölye bilgileri" : "Yeni atölye", `${alan("ad", "Atölye adı", a?.ad, "required")}
+    <div class="alanlar"><label class="alan">Tür<select name="tur"><option value="mal">Mal üretimi (Ek-37)</option><option value="hizmet"${a?.tur === "hizmet" ? " selected" : ""}>Hizmet (Ek-38)</option></select></label>${alan("grup", "Pusula sıra no", a?.grup, 'type="number" min="0"')}</div>
+    ${alan("sef", "Atölye şefi", a?.sef)}
+    <label class="alan">Satış fiyatları<select name="kdvli"><option value="1">KDV dahil yazılıyor</option><option value=""${a && !a.fiyatKdvli ? " selected" : ""}>KDV hariç yazılıyor</option></select></label>`,
+    "Kaydet", async f => {
+      const r = await api("atolye", { id: a?.id, donem_id: ay.id, ad: f.ad, tur: f.tur, sef: f.sef, grup: f.grup, fiyatKdvli: !!f.kdvli, hedef: a?.hedef });
+      await yukle(); location.hash = "#/a/" + r.id; ciz();
+    });
+}
+function silPenceresi(tur, id, ad, ek, sonra) {
+  pencere("Silinsin mi?", `<p><b>${kac(ad)}</b> ${ek} Silmeden önce yedek alınır.</p>`, "Sil", async () => { await api("sil", { tur, id }); kirli = false; location.hash = sonra; await yenile(); bildir("Silindi."); }, true);
+}
+
+// ---------- ortak parçalar ----------
+const karHucre = h => h.eksik ? `<td class="r"><span class="etiket">Maliyet yazılmamış</span></td><td></td>` : `<td class="r ${renk(h.kar)}">${tl(h.kar)}</td><td class="r">${yuzde(h.oran)}</td>`;
+function ozetKart(o, ek = "") {
+  return `<section class="kart sonuclar"><div><span>Toplam maliyet</span><b>${tl(o.maliyet)}</b><small>Malzeme ${tl(o.malzeme)}</small></div>
+    <div><span>KDV'siz satış</span><b>${tl(o.kdvsiz)}</b></div>
+    <div><span>${o.kar < 0 ? "Zarar" : "Kâr"}</span><b class="${renk(o.kar)}">${tl(o.kar)}</b><small>${o.oran == null ? "" : `Satışa oranı ${yuzde(o.oran)}`}</small></div>
+    <div><span>Hükümlü ücreti ve SGK</span><b>${tl(o.isci)}</b><small>${o.maliyet ? `Maliyetteki payı ${yuzde(o.isci / o.maliyet)}` : ""}</small></div>${ek}</section>`;
+}
+const eksikUyari = o => o.eksik ? `<p class="uyari">${o.eksik} üründe satış var ama maliyet yazılmamış. Bunların ${tl(o.eksikSatis)} TL'lik satışı toplamlara ve kâra katılmadı.</p>` : "";
+// Satışın yüzde kaçı maliyete gidiyor? Uzunluklar en büyük orana göre; %100'ü geçen zarardır.
+function oranGrafik(liste) {
+  liste = liste.filter(x => x.kdvsiz > 0 && x.maliyet > 0).map(x => ({ ...x, o: x.maliyet / x.kdvsiz })).sort((x, y) => y.o - x.o);
+  const enb = Math.max(1, ...liste.map(x => x.o));
+  return `<div class="cubuklar">${liste.map(x => `<div class="cubuk" title="${kac(x.ad)}: maliyet ${tl(x.maliyet)}, KDV'siz satış ${tl(x.kdvsiz)}"><a href="${x.url}">${kac(x.ad)}</a><div><i style="--p:${x.o / enb};${x.o > 1 ? "--r:var(--gk)" : ""}">${yuzde(x.o)}${x.o > 1 ? " · zarar" : ""}</i></div></div>`).join("")}</div>`;
+}
+
+// ---------- sayfalar ----------
+function genelSayfa() {
+  const l = ay.atolyeler.map(H.atolye), o = { ...H.ozet(l.flatMap(x => x.satirlar)) };
+  const dolu = l.filter(x => x.o.maliyet || x.o.kdvsiz), enb = Math.max(1, ...dolu.flatMap(x => [x.o.maliyet, x.o.kdvsiz]));
+  return [`Genel Bakış`, `${ay.ad}, ${l.length} atölye`, `
+    <h2 class="sadece-cikti">İşyurdu atölyeleri maliyet çizelgesi, ${ay.ad}</h2>
+    ${ozetKart(o)}${eksikUyari(o)}
+    <section class="kart"><div class="ust"><h2>Atölye çizelgesi</h2><div class="dugmeler ekran"><button data-is="atolye-ekle">Atölye ekle</button><button data-is="yazdir">Yazdır</button><a class="dugme" href="/api/disa?id=${ay.id}">Excel'e aktar</a></div></div>
+    <div class="kaydir"><table><thead><tr><th>Atölye</th><th class="r">Malzeme</th><th class="r">Ücret</th><th class="r">SGK</th><th class="r">Diğer giderler</th><th class="r">Amortisman</th><th class="r">Toplam maliyet</th><th class="r">KDV'siz satış</th><th class="r">Kâr / zarar</th><th class="r">Oran</th></tr></thead><tbody>
+    ${l.map(({ a, o }) => { const g = k => o.giderler[k] || 0, diger = o.maliyet - o.malzeme - g("ucret") - g("sgk") - g("amortisman");
+      return `<tr${o.calisan ? "" : ' class="sessiz"'}><td><a href="#/a/${a.id}">${kac(kisaAd(a.ad))}</a>${o.eksik ? `<small>${o.eksik} üründe maliyet yok</small>` : ""}</td><td class="r">${tl(o.malzeme)}</td><td class="r">${tl(g("ucret"))}</td><td class="r">${tl(g("sgk"))}</td><td class="r">${tl(diger)}</td><td class="r">${tl(g("amortisman"))}</td><td class="r"><b>${tl(o.maliyet)}</b></td><td class="r">${tl(o.kdvsiz)}</td><td class="r ${renk(o.kar)}">${tl(o.kar)}</td><td class="r">${yuzde(o.oran)}</td></tr>`; }).join("")}
+    </tbody><tfoot><tr><td>Toplam</td><td class="r">${tl(o.malzeme)}</td><td class="r">${tl(o.giderler.ucret || 0)}</td><td class="r">${tl(o.giderler.sgk || 0)}</td><td class="r">${tl(o.maliyet - o.malzeme - (o.giderler.ucret || 0) - (o.giderler.sgk || 0) - (o.giderler.amortisman || 0))}</td><td class="r">${tl(o.giderler.amortisman || 0)}</td><td class="r">${tl(o.maliyet)}</td><td class="r">${tl(o.kdvsiz)}</td><td class="r ${renk(o.kar)}">${tl(o.kar)}</td><td class="r">${yuzde(o.oran)}</td></tr></tfoot></table></div></section>
+    <div class="ikili ekran"><section class="kart"><h2>Maliyet ve satış</h2><div class="gosterge"><span style="--r:var(--g1)">Toplam maliyet</span><span style="--r:var(--g2)">KDV'siz satış</span></div>
+      <div class="cubuklar">${dolu.sort((x, y) => y.o.maliyet - x.o.maliyet).map(({ a, o }) => `<div class="cubuk" title="${kac(a.ad)}: maliyet ${tl(o.maliyet)}, KDV'siz satış ${tl(o.kdvsiz)}"><a href="#/a/${a.id}">${kac(kisaAd(a.ad))}</a><div><i style="--p:${o.maliyet / enb}">${tam(o.maliyet)}</i><i style="--p:${o.kdvsiz / enb};--r:var(--g2)">${tam(o.kdvsiz)}</i></div></div>`).join("")}</div></section>
+    <section class="kart"><h2>Satışın yüzde kaçı maliyet?</h2><p style="margin-bottom:12px">%100'ü geçen atölye zarar ediyor.</p>${oranGrafik(l.map(({ a, o }) => ({ ad: kisaAd(a.ad), url: "#/a/" + a.id, maliyet: o.maliyet, kdvsiz: o.kdvsiz })))}</section></div>`];
+}
+
+const GIDER_YON = [["malzeme", "Malzeme tutarına göre"], ["satis", "Satış tutarına göre"], ["adet", "Miktara göre"], ["esit", "Eşit"]];
+// Ürün çizelgesinin satırları. Hizmet pusulasında birden çok ürün satılır ama maliyet hepsine ortak yazılır:
+// tek ürün varsa maliyet onundur; çoksa ürünlerde yalnız satış, altta ortak maliyet satırı görünür.
+function urunSatirlari({ p, h }, mal) {
+  const satir = (ad, bos, x) => ({ bos, html: `<tr${bos ? ' class="sessiz"' : ""}><td><a href="#/p/${p.id}">${kac(ad)}</a></td><td class="r">${sayiYaz(x.miktar)} ${x.miktar ? kac(p.birim || "Adet") : ""}</td><td class="r">${tl(x.malzeme)}</td><td class="r">${tl(x.isci)}</td><td class="r">${tl(x.diger)}</td><td class="r"><b>${tl(x.maliyet)}</b></td><td class="r">${tl(x.birim)}</td><td class="r">${tl(x.fiyat)}</td><td class="r">${tl(x.kdvsiz)}</td>${x.kar || "<td></td><td></td>"}</tr>` });
+  const gider = { malzeme: h.malzeme, isci: h.isci, diger: h.gider - h.isci, maliyet: h.maliyet };
+  if (mal || !p.satislar.length) return [satir(p.urun, h.bos, { ...gider, miktar: h.miktar, birim: h.birim, fiyat: p.satislar[0]?.fiyat, kdvsiz: h.kdvsiz, kar: h.bos ? "" : karHucre(h) })];
+  const satilan = p.satislar.filter(s => s.adet), tek = satilan.length === 1;
+  const l = p.satislar.map(s => { const kdvsiz = h.satis ? h.kdvsiz * s.adet * s.fiyat / h.satis : 0;
+    return satir(s.ad || p.urun, !s.adet, { miktar: s.adet, fiyat: s.fiyat, kdvsiz, ...(s.adet && tek ? { ...gider, birim: h.maliyet / s.adet } : {}), kar: s.adet && (tek || h.eksik) ? karHucre(h) : "" }); });
+  if (h.maliyet && !tek) l.push(satir("Ortak malzeme ve giderler", false, gider));
+  return l;
+}
+function atolyeSayfa(id) {
+  const a = ay.atolyeler.find(x => x.id === id);
+  if (!a) return yok();
+  const { satirlar, o } = H.atolye(a), mal = a.tur === "mal", urunler = satirlar.flatMap(x => urunSatirlari(x, mal)), bos = urunler.filter(x => x.bos);
+  const goster = tumu ? urunler : urunler.filter(x => !x.bos), dag = H.topla;
+  const nereden = [["Malzeme", o.malzeme], ...H.GIDERLER.map(([k, , kisa]) => [kisa, o.giderler[k] || 0])].filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]);
+  const enb = Math.max(1, ...nereden.map(x => x[1]));
+  return [kac(kisaAd(a.ad)), `${ay.ad}${a.sef ? ", şef " + kac(a.sef) : ""}, fiyatlar KDV ${a.fiyatKdvli ? "dahil" : "hariç"}`, `
+    <h2 class="sadece-cikti">${kac(a.ad)} maliyet çizelgesi, ${ay.ad}</h2>
+    ${ozetKart(o)}${eksikUyari(o)}
+    <section class="kart"><div class="ust"><h2>Ürün çizelgesi</h2><div class="dugmeler ekran">${!mal && a.pusulalar.length ? `<button class="birincil" data-is="urun-ekle" data-id="${id}">Ürün ekle</button>` : ""}<button${mal || !a.pusulalar.length ? ' class="birincil"' : ""} data-is="pusula-ekle" data-id="${id}">${mal ? "Ürün" : "Pusula"} ekle</button><button data-is="atolye-al" data-id="${id}">Excel'den al</button><a class="dugme" href="/api/atolyedisa?id=${id}">Excel'e dök</a><button data-is="yazdir">Çizelgeyi yazdır</button><a class="dugme" href="#/ca/${id}">Pusulaları yazdır</a><button data-is="atolye-duzenle" data-id="${id}">Atölye bilgileri</button><button class="tehlike" data-is="atolye-sil" data-id="${id}">Sil</button></div></div>
+    <div class="kaydir"><table><thead><tr><th>Ürün</th><th class="r">Miktar</th><th class="r">Malzeme</th><th class="r">Ücret ve SGK</th><th class="r">Diğer giderler</th><th class="r">Toplam maliyet</th><th class="r">Birim maliyet</th><th class="r">Satış fiyatı</th><th class="r">KDV'siz satış</th><th class="r">Kâr / zarar</th><th class="r">Oran</th></tr></thead><tbody>
+    ${goster.map(x => x.html).join("") || `<tr><td colspan="11" class="soluk">Bu ay kayıt yok.</td></tr>`}
+    </tbody><tfoot><tr><td>Toplam</td><td></td><td class="r">${tl(o.malzeme)}</td><td class="r">${tl(o.isci)}</td><td class="r">${tl(o.maliyet - o.malzeme - o.isci)}</td><td class="r">${tl(o.maliyet)}</td><td></td><td></td><td class="r">${tl(o.kdvsiz)}</td><td class="r ${renk(o.kar)}">${tl(o.kar)}</td><td class="r">${yuzde(o.oran)}</td></tr></tfoot></table></div>
+    ${bos.length ? `<p class="ekran" style="margin-top:12px"><button class="kucuk" data-is="tumu">${tumu ? "Bu ay çalışılmayanları gizle" : `Bu ay çalışılmayan ${bos.length} ürünü göster`}</button></p>` : ""}</section>
+    <div class="ikili ekran"><section class="kart"><h2 style="margin-bottom:12px">Maliyet nereden geliyor?</h2>${nereden.length ? `<div class="cubuklar">${nereden.map(([ad, x]) => `<div class="cubuk" title="${ad}: ${tl(x)}"><span>${ad}</span><div><i style="--p:${x / enb}">${tam(x)} (${yuzde(x / o.maliyet)})</i></div></div>`).join("")}</div>` : "<p>Henüz maliyet yok.</p>"}</section>
+    ${satirlar.length > 1 ? `<section class="kart"><h2>Satışın yüzde kaçı maliyet?</h2><p style="margin-bottom:12px">%100'ü geçen ürün zarar ediyor.</p>${oranGrafik(satirlar.map(({ p, h }) => ({ ad: p.urun, url: "#/p/" + p.id, maliyet: h.maliyet, kdvsiz: h.kdvsiz })))}</section>` : ""}</div>
+    ${mal ? `<section class="kart ekran" id="dagitim" data-id="${id}"><div class="ust"><div><h2>Atölye giderlerini ürünlere dağıt</h2><p class="soluk">Atölyeye o ay düşen toplamı yazın. Dağıt, bu ay satışı ya da maliyeti olan ürünlere böler. Sıfırla, o gideri bütün ürünlerden siler.</p></div>
+      <div class="dugmeler"><select id="yon" style="width:auto" aria-label="Dağıtım yöntemi">${GIDER_YON.map(([k, e]) => `<option value="${k}"${k === "satis" && a.pusulalar[0]?.kodlar.malzeme?.startsWith("740") ? " selected" : ""}>${e}</option>`).join("")}</select><button data-is="hedef-kaydet">Toplamları kaydet</button><button data-is="yuvarla">Birim maliyetleri kuruşa yuvarla</button></div></div>
+      <div class="kaydir"><table class="giris"><thead><tr><th>Gider</th><th class="r" style="width:170px">Dağıtılacak toplam</th><th class="r">Ürünlere yazılan</th><th class="r">Kalan</th><th></th></tr></thead><tbody>
+      ${H.GIDERLER.map(([k, ad]) => { const y = dag(a.pusulalar, p => p.giderler[k]), h = a.hedef[k] || 0, kalan = h - y;
+        return `<tr><td>${ad}</td><td><input class="r" inputmode="decimal" data-hedef="${k}" value="${sayiYaz(h)}" aria-label="${ad} toplamı"></td><td class="r">${tl(y)}</td><td class="r">${h ? (Math.abs(kalan) < 0.005 ? '<span class="etiket y">Tamam</span>' : `<span class="etiket k">${tl(kalan)}</span>`) : ""}</td><td class="r" style="white-space:nowrap"><button class="kucuk" data-is="dagit" data-k="${k}">Dağıt</button> <button class="kucuk" data-is="sifirla" data-k="${k}" aria-label="${ad} için ürünlere yazılanı sıfırla"${a.pusulalar.some(p => p.giderler[k]) ? "" : " disabled"}>Sıfırla</button></td></tr>`; }).join("")}
+      </tbody></table></div></section>` : ""}`];
+}
+
+function pusulaBul(id) { for (const a of ay.atolyeler) { const p = a.pusulalar.find(x => x.id === id); if (p) return [a, p]; } return []; }
+function pusulaSayfa(id) {
+  const [a, p] = pusulaBul(id);
+  if (!p) return yok();
+  if (taslak?.id !== id) { taslak = structuredClone(p); kirli = false; }
+  const t = taslak, mal = a.tur === "mal";
+  const say = (yol, x, et) => `<input class="r" inputmode="decimal" data-s="${yol}" value="${sayiYaz(x)}" aria-label="${et}">`;
+  return [kac(t.urun), `${kac(kisaAd(a.ad))}, ${ay.ad}`, `
+    <div class="dugmeler"><a class="dugme" href="#/a/${a.id}">Atölyeye dön</a><button class="birincil" data-is="kaydet">Kaydet</button><a class="dugme" href="#/c/${id}">Pusulayı yazdır</a><button class="tehlike" data-is="pusula-sil" data-id="${id}">Sil</button><span id="kirli" class="etiket"${kirli ? "" : " hidden"}>Kaydedilmedi</span></div>
+    <div class="pusula"><div>
+    <section class="kart"><div class="alanlar">${`<label class="alan">${mal ? "Ürün" : "Pusula adı"}<input data-m="urun" value="${kac(t.urun)}"></label><label class="alan">Sipariş fişi no<input data-m="siparis" value="${kac(t.siparis)}"></label>${mal ? `<label class="alan">Ürün birimi<input data-m="birim" value="${kac(t.birim)}"></label>` : ""}<label class="alan">Satış KDV oranı (%)${say("kdv", t.kdv, "KDV oranı")}</label>`}</div></section>
+    <section class="kart"><h2 style="margin-bottom:10px">${mal ? "Üretilen miktar ve satış fiyatı" : "Ürünler ve satış fiyatları"}</h2><div class="kaydir"><table class="giris"><thead><tr><th>Ürün</th><th class="r">${mal ? "Miktar" : "Adet"}</th><th class="r">Fiyat (KDV ${a.fiyatKdvli ? "dahil" : "hariç"})</th><th class="r">Tutar</th><th></th></tr></thead><tbody>
+      ${t.satislar.map((s, i) => `<tr><td>${mal ? kac(t.urun) : `<input data-m="satislar.${i}.ad" value="${kac(s.ad)}" aria-label="Ürün adı">`}</td><td style="width:130px">${say(`satislar.${i}.adet`, s.adet, "Miktar")}</td><td style="width:150px">${say(`satislar.${i}.fiyat`, s.fiyat, "Satış fiyatı")}</td><td class="r" data-t="s${i}"></td><td class="r">${mal ? "" : `<button class="kucuk tehlike" data-is="satir-sil" data-l="satislar" data-i="${i}">Sil</button>`}</td></tr>`).join("")}
+      </tbody></table></div>${mal ? "" : '<p style="margin-top:8px"><button class="kucuk" data-is="satis-ekle">Ürün ekle</button></p>'}</section>
+    <section class="kart"><h2 style="margin-bottom:10px">Kullanılan malzemeler</h2><div class="kaydir"><table class="giris"><thead><tr><th>Malzeme</th><th class="r">Miktar</th><th>Birim</th><th class="r">Birim fiyatı</th><th class="r">Tutar</th><th></th></tr></thead><tbody>
+      ${t.kalemler.map((k, i) => `<tr><td style="min-width:200px"><input list="malzeme-adlari" data-m="kalemler.${i}.ad" value="${kac(k.ad)}" aria-label="Malzeme"></td><td style="width:105px">${say(`kalemler.${i}.miktar`, k.miktar, "Miktar")}</td><td style="width:70px"><input data-m="kalemler.${i}.birim" value="${kac(k.birim)}" aria-label="Birim"></td><td style="width:125px">${say(`kalemler.${i}.fiyat`, k.fiyat, "Birim fiyatı")}</td><td class="r" data-t="k${i}"></td><td class="r"><button class="kucuk tehlike" data-is="satir-sil" data-l="kalemler" data-i="${i}">Sil</button></td></tr>`).join("") || '<tr><td colspan="6" class="soluk">Malzeme yok.</td></tr>'}
+      </tbody></table></div><p style="margin-top:8px"><button class="kucuk" data-is="kalem-ekle">Malzeme ekle</button></p>
+      <datalist id="malzeme-adlari">${[...new Set(ay.atolyeler.flatMap(x => x.pusulalar.flatMap(y => y.kalemler.map(k => k.ad))))].sort((x, y) => x.localeCompare(y, "tr")).map(x => `<option value="${kac(x)}">`).join("")}</datalist></section>
+    ${mal ? `<section class="kart"><h2>Reçete: ambardan düşülecek miktar</h2><p style="margin-bottom:10px">Bir ürüne giren miktarı ve paketin içindeki miktarı aynı ölçüyle (gram ya da mililitre) yazın. Maliyeti değiştirmez, yalnız miktarı hesaplar.</p>${(t.recete ||= []).length ? `<div class="kaydir"><table class="giris"><thead><tr><th>Malzeme</th><th>Birim</th><th class="r">Bir üründe</th><th class="r">Paketin içi</th><th class="r">Düşülecek</th><th></th></tr></thead><tbody>
+      ${t.recete.map((k, i) => `<tr><td style="min-width:180px"><input list="malzeme-adlari" data-m="recete.${i}.ad" value="${kac(k.ad)}" aria-label="Malzeme"></td><td style="width:70px"><input data-m="recete.${i}.birim" value="${kac(k.birim)}" aria-label="Birim"></td><td style="width:110px">${say(`recete.${i}.basi`, k.basi, "Bir üründe kullanılan")}</td><td style="width:110px">${say(`recete.${i}.paket`, k.paket, "Paketin içi")}</td><td class="r" data-t="r${i}"></td><td class="r"><button class="kucuk tehlike" data-is="satir-sil" data-l="recete" data-i="${i}">Sil</button></td></tr>`).join("")}</tbody></table></div>` : ""}<p style="margin-top:8px"><button class="kucuk" data-is="recete-ekle">Reçete satırı ekle</button></p></section>` : ""}
+    <section class="kart"><h2 style="margin-bottom:10px">Diğer giderler</h2><table class="giris"><tbody>${H.GIDERLER.map(([k, ad]) => `<tr><td>${ad}${t.kodlar[k] ? `<small>${kac(t.kodlar[k])}</small>` : ""}</td><td style="width:170px">${say(`giderler.${k}`, t.giderler[k] || 0, ad)}</td></tr>`).join("")}</tbody></table></section>
+    </div><aside><section class="kart" id="sonuc"></section></aside></div>`];
+}
+function sonucCiz() {
+  const kutu = $("#sonuc");
+  if (!kutu) return;
+  const [a] = pusulaBul(taslak.id), h = H.pusula(taslak, a), t = taslak;
+  t.satislar.forEach((s, i) => $(`[data-t=s${i}]`).textContent = tl(s.adet * s.fiyat));
+  t.kalemler.forEach((k, i) => $(`[data-t=k${i}]`).textContent = tl(k.miktar * k.fiyat));
+  (t.recete || []).forEach((k, i) => { const e = $(`[data-t=r${i}]`); if (e) e.textContent = k.paket ? `${(h.miktar * k.basi / k.paket).toLocaleString("tr-TR", { maximumFractionDigits: 3 })} ${k.birim}` : ""; });
+  const hedefKar = Number(localStorage.hedefKar || 20), oneri = h.birim ? H.yukari(h.birim * (1 + hedefKar / 100) * (a.fiyatKdvli ? 1 + t.kdv / 100 : 1)) : null;
+  const odak = document.activeElement?.id === "hedef-kar";
+  kutu.innerHTML = `<h2>Hesap</h2><table class="dokum"><tbody>
+    <tr><td>Malzeme</td><td class="r">${tl(h.malzeme)}</td></tr><tr><td>Ücret ve SGK</td><td class="r">${tl(h.isci)}</td></tr><tr><td>Diğer giderler</td><td class="r">${tl(h.gider - h.isci)}</td></tr>
+    <tr class="kalin"><td>Toplam maliyet</td><td class="r">${tl(h.maliyet)}</td></tr>
+    ${h.birim == null ? "" : `<tr class="kalin"><td>Birim maliyet</td><td class="r">${tl(h.birim)}</td></tr>`}
+    <tr><td>Satış tutarı</td><td class="r">${tl(h.satis)}</td></tr><tr><td>KDV'siz satış</td><td class="r">${tl(h.kdvsiz)}</td></tr>
+    ${h.eksik ? "" : `<tr class="kalin"><td>${h.kar < -0.005 ? "Zarar" : "Kâr"}</td><td class="r ${renk(h.kar)}">${tl(h.kar)}</td></tr>`}</tbody></table>
+    ${h.eksik ? '<p class="uyari">Satış var, maliyet yazılmamış. Bu ürün atölye toplamına katılmıyor.</p>' : ""}${h.miktarsiz ? '<p class="uyari">Miktar yazılmadığı için birim maliyet hesaplanamıyor.</p>' : ""}
+    ${h.birim && h.amortismanFarki > 0.004 ? `<p style="margin:12px 0 8px">Birim maliyet tam kuruş değil. ${tl(h.yuvarlak)} TL olması için amortismana ${tl(h.amortismanFarki)} TL eklenmeli.</p><button data-is="amortisman">Amortismana ekle</button>` : ""}
+    ${oneri ? `<label class="alan" style="margin-top:14px">Maliyetin üzerine istenen kâr (%)<input id="hedef-kar" type="number" min="0" value="${hedefKar}"></label><p style="margin-top:6px">Satış fiyatı <b style="color:var(--baslik)">${tl(oneri)} TL</b> olmalı (KDV ${a.fiyatKdvli ? "dahil" : "hariç"}).</p>` : ""}`;
+  if (odak) { const e = $("#hedef-kar"); e?.focus(); }
+  const g = $("#hedef-kar");
+  if (g) g.onchange = () => { localStorage.hedefKar = Math.max(0, Number(g.value) || 0); sonucCiz(); };
+}
+
+function evrak(a, p) {
+  const h = H.pusula(p, a), mal = a.tur === "mal", k = x => p.kodlar[x] || "", ana = !mal || k("malzeme").startsWith("740") ? "740" : "710", kap = ana === "710" ? "(710+720+730)" : "(740)";
+  const isim = kisaAd(a.ad).toLocaleLowerCase("tr").replace(/(^|\s)\S/g, x => x.toLocaleUpperCase("tr"));
+  return `<article class="evrak"><div style="text-align:right">(Değişik: 11/04/2018 - 9 md.) Ek-${mal ? 37 : 38}</div>
+    <div class="ust-bilgi"><span></span><div class="orta">T.C.<br>ADALET BAKANLIĞI<br>Sinop E Tipi Kapalı ve Açık Ceza İnfaz Kurumu<br>İşyurdu Müdürlüğü<h2>MALİYET PUSULASI</h2>(${mal ? "Mal" : "Hizmet"})${mal ? `<br>${kac(p.urun)}` : ""}</div><div>Cilt : ${tarihYaz(ay.tarih)}<br>Sıra No : ${a.grup || ""} / ${p.no || ""}<br>Sipariş Fişi No : ${kac(p.siparis)}</div></div>
+    <p style="margin:6px 0">Müşterinin Adı : ${kac(a.ad)}</p>
+    <table><thead><tr><th>${mal ? "Kullanılan Hammadde ve Yapılan Masraflar" : "Kullanılan Malzemeler ve Yapılan Masraflar"}</th><th>Miktar</th><th>Birim</th><th>Birim Fiyatı (TL)</th><th>Tutarı (TL)</th></tr></thead><tbody>
+    ${p.kalemler.filter(x => x.miktar).map(x => `<tr><td>${kac(x.ad)}</td><td class="r">${sayiYaz(x.miktar)}</td><td style="text-align:center">${kac(x.birim)}</td><td class="r">${tl(x.fiyat)}</td><td class="r">${tl(x.miktar * x.fiyat)}</td></tr>`).join("")}
+    ${mal ? `<tr><td><b>BEYAN:</b> ${kac(p.urun)}</td><td class="r">${sayiYaz(h.miktar)}</td><td style="text-align:center">${kac(p.birim)}</td><td class="r">${tl(h.birim)}</td><td class="r">${tl(h.maliyet)}</td></tr>` : ""}
+    <tr><td colspan="4">${ana} - Direkt İlk Madde ve Malzeme Giderleri</td><td class="r">${tl(h.malzeme)}</td></tr>
+    ${H.GIDERLER.filter(([g]) => k(g) || p.giderler[g]).map(([g, ad]) => `<tr><td colspan="4">${k(g)} (${ad})</td><td class="r">${tl(p.giderler[g] || 0)}</td></tr>`).join("")}
+    <tr><td colspan="4"><b>Direkt Üretim Giderleri Toplamı ${kap}</b></td><td class="r"><b>${tl(h.maliyet)}</b></td></tr><tr><td colspan="4"><b>Maliyet Bedeli ${kap}</b></td><td class="r"><b>${tl(h.maliyet)}</b></td></tr></tbody></table>
+    <p class="beyan">${mal ? `Sinop E Tipi Kapalı ve Açık C.İ.K. İşyurdunun sunduğu ${kac(isim)} Atölyesinde imal olunan ; ${sayiYaz(h.miktar)} ${kac(p.birim)} ${kac(p.urun)} ${tl(h.maliyet)} TL bedelle imal olunduğu ve mamuller ambarına alınması icabettiği,`
+      : `Sinop E Tipi Kapalı ve Açık C.İ.K. İşyurdunun sunduğu ${kac(isim)} ; ${p.satislar.filter(s => s.adet).map(s => `${kac(s.ad)} ${sayiYaz(s.adet)} Adet`).join(", ")} hizmetinin ${tl(h.maliyet)} TL bedel maliyetle gerçekleştirildiği,`}</p>
+    <div class="imzalar"><div class="imza"><div><br>${kac(genel.ayar.mudur || "")}<br>İşyurdu Müdürü</div><div>${tarihYaz(ay.tarih)}<br>${kac(a.sef)}<br>Atölye Şefi</div></div>
+    ${mal ? `<p style="text-align:center">Yukarıda yazılı mamul eşyalar teslim alınmıştır.</p>` : ""}<div class="imza"><span></span><div>${tarihYaz(ay.tarih)}<br>${kac(genel.ayar.tasinir || "")}<br>Taşınır Kayıt Yetkilisi</div></div></div></article>`;
+}
+function ciktiSayfa(a, ps, don) {
+  return ["Maliyet pusulası çıktısı", `${kac(kisaAd(a.ad))}, ${ay.ad}`, `<div class="dugmeler ekran"><a class="dugme" href="${don}">Geri</a><button class="birincil" data-is="yazdir">Yazdır</button></div><div>${ps.map(p => evrak(a, p)).join("") || "<p>Bu ay yazdırılacak pusula yok.</p>"}</div>`];
+}
+
+function malzemeSayfa() {
+  const l = H.malzemeler(ay.atolyeler), top = H.topla(l, x => x.tutar);
+  return ["Malzemeler", `${ay.ad}, ${l.length} malzeme`, `<section class="kart"><div class="ust"><h2>Bütün atölyelerde kullanılan malzemeler</h2><input id="ara" type="search" placeholder="Malzeme ara" aria-label="Malzeme ara" style="width:240px"></div>
+    <div class="kaydir"><table id="malzemeler"><thead><tr><th>Malzeme</th><th>Kullanan atölyeler</th><th class="r">Miktar</th><th class="r">En düşük fiyat</th><th class="r">En yüksek fiyat</th><th class="r">Tutar</th><th class="r">Pay</th></tr></thead><tbody>
+    ${l.map(x => `<tr><td><b>${kac(x.ad)}</b></td><td class="soluk">${kac(x.yerler.map(kisaAd).join(", "))}</td><td class="r">${sayiYaz(x.miktar)} ${kac(x.birim)}</td><td class="r">${tl(x.enaz)}</td><td class="r">${tl(x.encok)}${x.enaz > 0 && x.encok / x.enaz >= 1.5 ? ` <span class="etiket">${(x.encok / x.enaz).toLocaleString("tr-TR", { maximumFractionDigits: 1 })} kat</span>` : ""}</td><td class="r">${tl(x.tutar)}</td><td class="r">${yuzde(x.tutar / top)}</td></tr>`).join("")}
+    </tbody></table></div></section>`];
+}
+
+function ayarSayfa() {
+  return ["Dosyalar ve ayarlar", ay ? ay.ad : "", `
+    <section class="kart"><div class="ust"><div><h2>Excel'den al</h2><p class="soluk">Maliyet pusulası Excel'lerini seçin. Atölyeler, dosyanın üzerindeki tarihe göre kendi ayına yazılır.</p></div><button class="birincil" data-is="excel-sec">Excel dosyası seç</button></div></section>
+    ${ay ? `<section class="kart"><h2 style="margin-bottom:10px">Pusuladaki tarih ve imzalar</h2><form id="ayar-form" class="alanlar">${alan("tarih", ay.ad + " pusula tarihi", ay.tarih, 'type="date" required')}${alan("mudur", "İşyurdu Müdürü", genel.ayar.mudur)}${alan("tasinir", "Taşınır Kayıt Yetkilisi", genel.ayar.tasinir)}<div class="dugmeler" style="align-self:end"><button class="birincil">Kaydet</button></div></form></section>` : ""}
+    <section class="kart"><h2>Yedek</h2><p>Kayıtlar yalnız bu bilgisayarda, programın yanındaki Veri klasöründe durur. Her gün kendiliğinden yedek alınır.</p><div class="dugmeler" style="margin-top:12px"><a class="dugme" href="/api/yedek">Yedek indir</a><button data-is="yedek-sec">Yedekten dön</button></div></section>
+    ${ay ? `<section class="kart"><div class="ust" style="margin:0"><div><h2>${ay.ad} ayını sil</h2><p class="soluk">Ayın bütün atölyeleri ve pusulaları silinir.</p></div><button class="tehlike" data-is="ay-sil">Ayı sil</button></div></section>` : ""}
+    <p class="soluk">Sürüm ${genel.surum}</p>`];
+}
+const yok = () => ["Kayıt bulunamadı", "", `<section class="kart bos"><p>Bu kayıt silinmiş ya da başka bir ayda.</p><div class="dugmeler"><a class="dugme" href="#/">Genel Bakış'a dön</a></div></section>`];
+
+// ---------- çizim ----------
+let sonYol = null;
+function ciz() {
+  const [, s = "", id = ""] = (location.hash || "#/").split("/"), n = Number(id);
+  if (s !== "p") { taslak = null; kirli = false; }
+  let v;
+  if (s === "ayar") v = ayarSayfa();
+  else if (!ay || !ay.atolyeler.length && !s) v = ["İşyurdu Maliyet", ay?.ad || "", `<section class="kart bos"><h2>${ay ? "Bu ayda atölye yok" : "Henüz kayıt yok"}</h2><p>Maliyet pusulası Excel'lerinizi seçin ya da ayı elle doldurun.</p><div class="dugmeler"><button class="birincil" data-is="excel-sec">Excel dosyası seç</button>${ay ? '<button data-is="atolye-ekle">Atölye ekle</button>' : '<button data-is="yeni-ay">Boş ay aç</button>'}</div></section>`];
+  else if (s === "a") v = atolyeSayfa(n);
+  else if (s === "p") v = pusulaSayfa(n);
+  else if (s === "c") { const [a, p] = pusulaBul(n); v = p ? ciktiSayfa(a, [p], "#/p/" + n) : yok(); }
+  else if (s === "ca") { const a = ay.atolyeler.find(x => x.id === n); v = a ? ciktiSayfa(a, a.pusulalar.filter(p => H.pusula(p, a).maliyet > 0), "#/a/" + n) : yok(); }
+  else if (s === "malzeme") v = malzemeSayfa();
+  else v = genelSayfa();
+  $("#baslik").innerHTML = v[0]; $("#altbaslik").innerHTML = v[1]; $("#sayfa").innerHTML = v[2];
+  const ust = s === "p" || s === "c" ? pusulaBul(n)[0]?.id : s === "a" || s === "ca" ? n : null;
+  const bag = (url, ad, secili, ek = "") => `<a href="${url}"${secili ? ' aria-current="page"' : ""}><span>${ad}</span>${ek}</a>`;
+  $("#menu").innerHTML = bag("#/", "Genel Bakış", !s) + (ay ? `<p class="buyuk">ATÖLYELER</p>` + ay.atolyeler.map(a => bag("#/a/" + a.id, kac(kisaAd(a.ad)), a.id === ust)).join("") + `<p>Araçlar</p>` + bag("#/malzeme", "Malzemeler", s === "malzeme") : "") + bag("#/ayar", "Dosyalar ve ayarlar", s === "ayar");
+  $("#ay-sil").hidden = !ay;
+  $("#surum").textContent = "Sürüm " + genel.surum;
+  $("#tema").textContent = document.documentElement.dataset.tema === "acik" ? "Koyu görünüm" : "Açık görünüm";
+  // Malzemesi çok olan pusula, imzalarıyla birlikte tek A4'e sığsın: dik A4'ün basılabilir boyu 281 mm = 1062 px.
+  for (const e of document.querySelectorAll(".evrak")) { const boy = [...e.children].at(-1).getBoundingClientRect().bottom - e.children[0].getBoundingClientRect().top; if (boy > 1040) e.style.setProperty("--olcek", Math.max(0.6, 1040 / boy).toFixed(3)); }
+  if (taslak) sonucCiz();
+  if (sonYol !== location.hash) { scrollTo(0, 0); sonYol = location.hash; }
+}
+function kirlet() { kirli = true; const e = $("#kirli"); if (e) e.hidden = false; }
+function koy(yol, x) { const y = yol.split("."), son = y.pop(); y.reduce((o, k) => o[k], taslak)[son] = x; }
+
+async function dagitimYaz(degistir) {
+  const a = ay.atolyeler.find(x => x.id === Number($("#dagitim").dataset.id)), hedef = {};
+  for (const e of document.querySelectorAll("[data-hedef]")) { const x = sayiOku(e.value); if (Number.isNaN(x)) { e.focus(); throw Error("Okunamayan bir tutar var."); } hedef[e.dataset.hedef] = x; }
+  const giderler = {};
+  degistir?.(a, hedef, (p, k, x) => (giderler[p.id] ??= { ...p.giderler })[k] = x);
+  await api("dagitim", { atolye_id: a.id, hedef, giderler });
+  await yenile();
+}
+const ISLER = {
+  "yazdir": () => print(),
+  "tumu": () => { tumu = !tumu; ciz(); },
+  "yeni-ay": yeniAy,
+  "atolye-ekle": () => atolyePenceresi(),
+  "atolye-duzenle": e => atolyePenceresi(ay.atolyeler.find(a => a.id === Number(e.dataset.id))),
+  "atolye-sil": e => { const a = ay.atolyeler.find(x => x.id === Number(e.dataset.id)); silPenceresi("atolye", a.id, a.ad, `${ay.ad} ayından ${a.pusulalar.length} pusulasıyla birlikte silinecek.`, "#/"); },
+  "pusula-sil": e => silPenceresi("pusula", Number(e.dataset.id), taslak.urun, `${ay.ad} ayından silinecek.`, "#/a/" + pusulaBul(taslak.id)[0].id),
+  "ay-sil": () => { const { id, ad } = ay;
+    pencere("Emin misiniz?", `<p><b>${ad}</b> ayı silinecek: ${ay.atolyeler.length} atölye ve ${H.topla(ay.atolyeler, a => a.pusulalar.length)} ürün, bütün maliyet ve satış kayıtlarıyla birlikte. Öbür aylar etkilenmez.</p><p class="soluk">Silmeden önce yedek alınır.</p>`, `${ad} ayını sil`, async () => {
+      await api("sil", { tur: "donem", id }); kirli = false; taslak = null; ay = null; history.replaceState(null, "", "#/"); onceki = "#/"; await yenile(); bildir(`${ad} silindi.`); }, true); },
+  "atolye-al": e => { const id = Number(e.dataset.id); dosyaSec(".xlsx", false, async ([d]) => {
+    const x = await api("atolyebak?id=" + id, d), l = (ad, u) => u.length ? `<p><b>${ad}:</b> ${u.map(kac).join(", ")}</p>` : "";
+    pencere("Excel'den al", `<p><b>${kac(x.ad)}</b>, ${x.ay}: dosyada ${x.urun} ürün var.</p>${l("Yeni eklenecek", x.eklenecek)}${l("Dosyada olmadığı için silinecek", x.silinecek)}
+      <p class="uyari">Bu atölyenin ${x.ay} kayıtları dosyadakilerle değişir. Öbür atölyelere dokunulmaz. Önce yedek alınır.</p>`, "Al", async () => { await api("atolyeal?id=" + id, d); await yenile(); bildir("Atölye Excel'den alındı."); }); }); },
+  "pusula-ekle": e => { const a = ay.atolyeler.find(x => x.id === Number(e.dataset.id)), ornek = a.pusulalar[0];
+    pencere(a.tur === "mal" ? "Yeni ürün" : "Yeni pusula", `${alan("urun", "Ad", "", "required")}<div class="alanlar">${alan("birim", "Birim", "Adet")}${alan("kdv", "Satış KDV oranı (%)", ornek?.kdv ?? 20, 'type="number" min="0" max="100" step="any"')}</div>`, "Ekle", async f => {
+      const r = await api("pusula", { atolye_id: a.id, urun: f.urun, birim: f.birim, kdv: Number(f.kdv), no: Math.max(0, ...a.pusulalar.map(p => p.no)) + 1, kodlar: ornek?.kodlar || {}, kalemler: [], giderler: {}, satislar: a.tur === "mal" ? [{ ad: f.urun, adet: 0, fiyat: 0 }] : [] });
+      await yukle(); location.hash = "#/p/" + r.id;
+    }); },
+  "urun-ekle": e => { const a = ay.atolyeler.find(x => x.id === Number(e.dataset.id)), p = a.pusulalar[0];
+    pencere("Yeni ürün", `${alan("ad", "Ad", "", "required")}<div class="alanlar">${alan("adet", "Adet", "", 'inputmode="decimal"')}${alan("fiyat", `Satış fiyatı (KDV ${a.fiyatKdvli ? "dahil" : "hariç"})`, "", 'inputmode="decimal"')}</div>`, "Ekle", async f => {
+      const adet = sayiOku(f.adet), fiyat = sayiOku(f.fiyat);
+      if (Number.isNaN(adet + fiyat)) throw Error("Adet ya da fiyat okunamadı.");
+      await api("pusula", { ...p, satislar: [...p.satislar, { ad: f.ad.trim(), adet, fiyat }] });
+      if (!adet) tumu = true; // adedi yazılmamış ürün gizli kalmasın
+      await yenile(); bildir("Ürün eklendi."); }); },
+  "kaydet": async () => {
+    const h = document.querySelector("main .hatali");
+    if (h) { h.focus(); throw Error("Kırmızı kutudaki sayı okunamadı."); }
+    if (pusulaBul(taslak.id)[0].tur === "mal") taslak.satislar[0].ad = taslak.urun;
+    await api("pusula", taslak); kirli = false; taslak = null; await yenile(); bildir("Kaydedildi.");
+  },
+  "kalem-ekle": () => { taslak.kalemler.push({ ad: "", miktar: 0, birim: "", fiyat: 0 }); kirlet(); ciz(); $(`[data-m="kalemler.${taslak.kalemler.length - 1}.ad"]`).focus(); },
+  "satis-ekle": () => { taslak.satislar.push({ ad: "", adet: 0, fiyat: 0 }); kirlet(); ciz(); $(`[data-m="satislar.${taslak.satislar.length - 1}.ad"]`).focus(); },
+  "recete-ekle": () => { taslak.recete.push({ ad: "", birim: "KG", basi: 0, paket: 1000 }); kirlet(); ciz(); $(`[data-m="recete.${taslak.recete.length - 1}.ad"]`).focus(); },
+  "satir-sil": e => { taslak[e.dataset.l].splice(Number(e.dataset.i), 1); kirlet(); ciz(); },
+  "amortisman": () => { const h = H.pusula(taslak, pusulaBul(taslak.id)[0]); taslak.giderler.amortisman = Math.round(((taslak.giderler.amortisman || 0) + h.amortismanFarki) * 1e6) / 1e6; kirlet(); ciz(); },
+  "hedef-kaydet": async () => { await dagitimYaz(); bildir("Toplamlar kaydedildi."); },
+  "dagit": e => { const k = e.dataset.k, ad = H.GIDERLER.find(x => x[0] === k)[1], a = ay.atolyeler.find(x => x.id === Number($("#dagitim").dataset.id)), yon = $("#yon").value, x = sayiOku($(`[data-hedef=${k}]`).value);
+    if (Number.isNaN(x)) throw Error(`${ad} için yazılan tutar okunamadı.`);
+    if (!x) { // boş tutar: gider hiç girilmemiş gibi olur
+      const temizle = () => dagitimYaz((a, _, yaz) => a.pusulalar.forEach(p => yaz(p, k, 0))).then(() => bildir(`${ad} temizlendi.`)), yazili = H.topla(a.pusulalar, p => p.giderler[k]);
+      return yazili ? pencere("Gider silinsin mi?", `<p>${ad} için ürünlere yazılmış <b>${tl(yazili)} TL</b> silinecek, hiç girilmemiş gibi olacak.</p>`, "Sil", temizle, true) : temizle();
+    }
+    const isle = () => dagitimYaz((a, hedef, yaz) => {
+      const l = H.atolye(a).satirlar.filter(({ h }) => !h.bos), pay = H.dagit(hedef[k], l.map(({ h }) => yon === "malzeme" ? h.malzeme : yon === "satis" ? h.kdvsiz : yon === "adet" ? h.miktar : 1));
+      if (!pay.some(x => x > 0)) throw Error("Bu yönteme göre dağıtılacak ürün yok.");
+      a.pusulalar.forEach(p => yaz(p, k, 0)); l.forEach(({ p }, i) => yaz(p, k, pay[i]));
+    }).then(() => bildir(`${ad} dağıtıldı.`));
+    if (!a.pusulalar.some(p => p.giderler[k])) return isle();
+    pencere("Yeniden dağıtılsın mı?", `<p>${ad} ürünlere zaten yazılmış. Dağıtım, ürünlerdeki tutarların yerine geçer.</p>`, "Yeniden dağıt", isle); },
+  "sifirla": e => { // ürünlere yazılanı siler, yazılmış toplam durur
+    const k = e.dataset.k, ad = H.GIDERLER.find(x => x[0] === k)[1], a = ay.atolyeler.find(x => x.id === Number($("#dagitim").dataset.id)), l = a.pusulalar.filter(p => p.giderler[k]);
+    pencere("Gider sıfırlansın mı?", `<p>${ad} için ${l.length} üründe yazılı toplam <b>${tl(H.topla(l, p => p.giderler[k]))} TL</b> sıfırlanacak. Dağıtılacak toplam yerinde kalır.</p>`, "Sıfırla", () => dagitimYaz((a, _, yaz) => a.pusulalar.forEach(p => yaz(p, k, 0))).then(() => bildir(`${ad} ürünlerde sıfırlandı.`)), true); },
+  "yuvarla": async () => { let n = 0; await dagitimYaz((a, _, yaz) => H.atolye(a).satirlar.forEach(({ p, h }) => { if (h.maliyet > 0 && h.amortismanFarki > 0.004) { n++; yaz(p, "amortisman", Math.round(((p.giderler.amortisman || 0) + h.amortismanFarki) * 1e6) / 1e6); } })); bildir(n ? `${n} ürünün farkı amortismana eklendi.` : "Bütün birim maliyetler zaten tam kuruş."); },
+  "excel-sec": () => dosyaSec(".xlsx", true, excelAl),
+  "yedek-sec": () => dosyaSec(".db", false, ([d]) => pencere("Yedekten dönülsün mü?", `<p>Şu anki kayıtların yerine <b>${kac(d.name)}</b> gelir. Önce şimdiki kayıtlar da yedeklenir.</p>`, "Yedekten dön", async () => { await api("yedektendon", d); ay = null; location.hash = "#/"; await yenile(); bildir("Yedek yüklendi."); })),
+};
+function dosyaSec(uzanti, coklu, isle) {
+  const g = document.createElement("input"); // sayfadan bağımsız: sayfa yeniden çizilse de seçim kaybolmaz
+  g.type = "file"; g.accept = uzanti; g.multiple = coklu; g.onchange = dene(() => g.files.length && isle([...g.files])); g.click();
+}
+async function excelAl(dosyalar) {
+  const liste = [];
+  for (const d of dosyalar) { try { liste.push({ d, a: await api("excelbak", d) }); } catch (e) { liste.push({ d, hata: e.message }); } }
+  const iyi = liste.filter(x => x.a);
+  if (!iyi.length) throw Error(liste.map(x => `${x.d.name}: ${x.hata}`).join(" "));
+  const ustune = iyi.some(x => x.a.some(y => y.var));
+  pencere("Excel'den al", `<ul>${liste.map(x => x.hata ? `<li class="eks">${kac(x.d.name)}: ${kac(x.hata)}</li>` : x.a.map(y => `<li>${kac(y.ad)}, ${kac(y.ay)}: ${y.urun} pusula${y.var ? ' <span class="etiket">yerine geçecek</span>' : ""}</li>`).join("")).join("")}</ul>${ustune ? '<p class="uyari">İşaretli atölyelerin o aydaki kayıtları silinir, dosyadaki bilgiler yazılır. Önce yedek alınır.</p>' : ""}`, "Al", async () => {
+    let son; for (const x of iyi) son = await api("excelal", x.d);
+    location.hash = "#/"; await yenile(son.donem); bildir("Excel kayıtları alındı.");
+  });
+}
+
+document.addEventListener("click", dene(async e => { const d = e.target.closest("[data-is]"); if (d) await ISLER[d.dataset.is](d); }));
+document.addEventListener("input", e => {
+  const { s, m } = e.target.dataset;
+  if (e.target.id === "ara") { const q = e.target.value.toLocaleLowerCase("tr"); document.querySelectorAll("#malzemeler tbody tr").forEach(r => r.hidden = !r.textContent.toLocaleLowerCase("tr").includes(q)); }
+  if (e.target.dataset.hedef) e.target.classList.toggle("hatali", Number.isNaN(sayiOku(e.target.value)));
+  if (!taslak || !s && !m) return;
+  if (s) { const x = sayiOku(e.target.value); e.target.classList.toggle("hatali", Number.isNaN(x)); if (Number.isNaN(x)) return kirlet(); koy(s, x); } else koy(m, e.target.value);
+  kirlet(); sonucCiz();
+});
+document.addEventListener("submit", dene(async e => { if (e.target.id !== "ayar-form") return; e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api("donemtarih", { id: ay.id, tarih: f.tarih }); await api("ayar", f); await yenile(); bildir("Kaydedildi."); }));
+$("#donem").onchange = dene(async e => {
+  if (e.target.value === "yeni") { e.target.value = ay?.id ?? ""; return yeniAy(); }
+  const id = Number(e.target.value), ad = /^#\/(a|p|c|ca)\//.test(location.hash) && ay.atolyeler.find(a => location.hash === "#/a/" + a.id)?.ad;
+  if (kirli && !confirm("Kaydedilmemiş değişiklikler silinsin mi?")) return e.target.value = ay.id;
+  kirli = false; taslak = null; await yukle(id);
+  const a = ad && ay.atolyeler.find(x => x.ad === ad); // aynı atölyenin öbür ayına geçer
+  if (location.hash.length > 2 && !/malzeme|ayar/.test(location.hash)) history.replaceState(null, "", a ? "#/a/" + a.id : "#/");
+  ciz();
+});
+let onceki = location.hash;
+addEventListener("hashchange", () => {
+  if (kirli && taslak && location.hash !== "#/p/" + taslak.id) {
+    if (!confirm("Kaydedilmemiş değişiklikler silinsin mi?")) return history.replaceState(null, "", onceki);
+    kirli = false; taslak = null;
+  }
+  onceki = location.hash; ciz();
+});
+addEventListener("beforeunload", e => { if (kirli) e.preventDefault(); });
+$("#tema").onclick = () => { const acik = document.documentElement.dataset.tema !== "acik"; if (acik) document.documentElement.dataset.tema = "acik"; else delete document.documentElement.dataset.tema; localStorage.gorunum = acik ? "acik" : "koyu"; $("#tema").textContent = acik ? "Koyu görünüm" : "Açık görünüm"; };
+const ses = () => fetch("/api/ses", { method: "POST" }).catch(() => {});
+ses(); setInterval(ses, 30000);
+addEventListener("pageshow", ses);
+addEventListener("pagehide", () => navigator.sendBeacon("/api/kapandi"));
+dene(yenile)();
