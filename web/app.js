@@ -223,7 +223,7 @@ function malzemeSayfa() {
 
 function ayarSayfa() {
   return ["Dosyalar ve ayarlar", ay ? ay.ad : "", `
-    <section class="kart"><div class="ust"><div><h2>Excel'den al</h2><p class="soluk">Maliyet pusulası Excel'lerini seçin. Atölyeler, dosyanın üzerindeki tarihe göre kendi ayına yazılır.</p></div><button class="birincil" data-is="excel-sec">Excel dosyası seç</button></div></section>
+    <section class="kart"><div class="ust"><div><h2>Excel'den al</h2><p class="soluk">Maliyet pusulası dosyalarını seçin: Excel (.xlsx) ya da LibreOffice (.ods). Atölyeler, dosyanın üzerindeki tarihe göre kendi ayına yazılır.</p></div><button class="birincil" data-is="excel-sec">Dosya seç</button></div></section>
     ${ay ? `<section class="kart"><h2 style="margin-bottom:10px">Pusuladaki tarih ve imzalar</h2><form id="ayar-form" class="alanlar">${alan("tarih", ay.ad + " pusula tarihi", ay.tarih, 'type="date" required')}${alan("mudur", "İşyurdu Müdürü", genel.ayar.mudur)}${alan("tasinir", "Taşınır Kayıt Yetkilisi", genel.ayar.tasinir)}<div class="dugmeler" style="align-self:end"><button class="birincil">Kaydet</button></div></form></section>` : ""}
     <section class="kart"><h2>Yedek</h2><p>Kayıtlar yalnız bu bilgisayarda, programın yanındaki Veri klasöründe durur. Her gün kendiliğinden yedek alınır.</p><div class="dugmeler" style="margin-top:12px"><a class="dugme" href="/api/yedek">Yedek indir</a><button data-is="yedek-sec">Yedekten dön</button></div></section>
     ${ay ? `<section class="kart"><div class="ust" style="margin:0"><div><h2>${ay.ad} ayını sil</h2><p class="soluk">Ayın bütün atölyeleri ve pusulaları silinir.</p></div><button class="tehlike" data-is="ay-sil">Ayı sil</button></div></section>` : ""}
@@ -238,7 +238,7 @@ function ciz() {
   if (s !== "p") { taslak = null; kirli = false; }
   let v;
   if (s === "ayar") v = ayarSayfa();
-  else if (!ay || !ay.atolyeler.length && !s) v = ["İşyurdu Maliyet", ay?.ad || "", `<section class="kart bos"><h2>${ay ? "Bu ayda atölye yok" : "Henüz kayıt yok"}</h2><p>Maliyet pusulası Excel'lerinizi seçin ya da ayı elle doldurun.</p><div class="dugmeler"><button class="birincil" data-is="excel-sec">Excel dosyası seç</button>${ay ? '<button data-is="atolye-ekle">Atölye ekle</button>' : '<button data-is="yeni-ay">Boş ay aç</button>'}</div></section>`];
+  else if (!ay || !ay.atolyeler.length && !s) v = ["İşyurdu Maliyet", ay?.ad || "", `<section class="kart bos"><h2>${ay ? "Bu ayda atölye yok" : "Henüz kayıt yok"}</h2><p>Maliyet pusulası dosyalarınızı (Excel .xlsx ya da LibreOffice .ods) seçin ya da ayı elle doldurun.</p><div class="dugmeler"><button class="birincil" data-is="excel-sec">Dosya seç</button>${ay ? '<button data-is="atolye-ekle">Atölye ekle</button>' : '<button data-is="yeni-ay">Boş ay aç</button>'}</div></section>`];
   else if (s === "a") v = atolyeSayfa(n);
   else if (s === "p") v = pusulaSayfa(n);
   else if (s === "c") { const [a, p] = pusulaBul(n); v = p ? ciktiSayfa(a, [p], "#/p/" + n) : yok(); }
@@ -279,7 +279,7 @@ const ISLER = {
   "ay-sil": () => { const { id, ad } = ay;
     pencere("Emin misiniz?", `<p><b>${ad}</b> ayı silinecek: ${ay.atolyeler.length} atölye ve ${H.topla(ay.atolyeler, a => a.pusulalar.length)} ürün, bütün maliyet ve satış kayıtlarıyla birlikte. Öbür aylar etkilenmez.</p><p class="soluk">Silmeden önce yedek alınır.</p>`, `${ad} ayını sil`, async () => {
       await api("sil", { tur: "donem", id }); kirli = false; taslak = null; ay = null; history.replaceState(null, "", "#/"); onceki = "#/"; await yenile(); bildir(`${ad} silindi.`); }, true); },
-  "atolye-al": e => { const id = Number(e.dataset.id); dosyaSec(".xlsx", false, async ([d]) => {
+  "atolye-al": e => { const id = Number(e.dataset.id); dosyaSec(".xlsx,.ods", false, async ([d]) => {
     const x = await api("atolyebak?id=" + id, d), l = (ad, u) => u.length ? `<p><b>${ad}:</b> ${u.map(kac).join(", ")}</p>` : "";
     pencere("Excel'den al", `<p><b>${kac(x.ad)}</b>, ${x.ay}: dosyada ${x.urun} ürün var.</p>${l("Yeni eklenecek", x.eklenecek)}${l("Dosyada olmadığı için silinecek", x.silinecek)}
       <p class="uyari">Bu atölyenin ${x.ay} kayıtları dosyadakilerle değişir. Öbür atölyelere dokunulmaz. Önce yedek alınır.</p>`, "Al", async () => { await api("atolyeal?id=" + id, d); await yenile(); bildir("Atölye Excel'den alındı."); }); }); },
@@ -324,7 +324,7 @@ const ISLER = {
     const k = e.dataset.k, ad = H.GIDERLER.find(x => x[0] === k)[1], a = ay.atolyeler.find(x => x.id === Number($("#dagitim").dataset.id)), l = a.pusulalar.filter(p => p.giderler[k]);
     pencere("Gider sıfırlansın mı?", `<p>${ad} için ${l.length} üründe yazılı toplam <b>${tl(H.topla(l, p => p.giderler[k]))} TL</b> sıfırlanacak. Dağıtılacak toplam yerinde kalır.</p>`, "Sıfırla", () => dagitimYaz((a, _, yaz) => a.pusulalar.forEach(p => yaz(p, k, 0))).then(() => bildir(`${ad} ürünlerde sıfırlandı.`)), true); },
   "yuvarla": async () => { let n = 0; await dagitimYaz((a, _, yaz) => H.atolye(a).satirlar.forEach(({ p, h }) => { if (h.maliyet > 0 && h.amortismanFarki > 0.004) { n++; yaz(p, "amortisman", Math.round(((p.giderler.amortisman || 0) + h.amortismanFarki) * 1e6) / 1e6); } })); bildir(n ? `${n} ürünün farkı amortismana eklendi.` : "Bütün birim maliyetler zaten tam kuruş."); },
-  "excel-sec": () => dosyaSec(".xlsx", true, excelAl),
+  "excel-sec": () => dosyaSec(".xlsx,.ods", true, excelAl),
   "yedek-sec": () => dosyaSec(".db", false, ([d]) => pencere("Yedekten dönülsün mü?", `<p>Şu anki kayıtların yerine <b>${kac(d.name)}</b> gelir. Önce şimdiki kayıtlar da yedeklenir.</p>`, "Yedekten dön", async () => { await api("yedektendon", d); ay = null; location.hash = "#/"; await yenile(); bildir("Yedek yüklendi."); })),
 };
 function dosyaSec(uzanti, coklu, isle) {
