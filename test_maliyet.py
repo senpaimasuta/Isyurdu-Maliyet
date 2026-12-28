@@ -95,7 +95,33 @@ def xlsxten_ods(veri):
     return ods_yap({s.title: {h.coordinate: cevir(h.value) for r in s.iter_rows() for h in r if h.value is not None} for s in k})
 
 
+def uyap_dosyasi(aciklama="1.250 ADET 90 GR DENEME ÇÖREĞİ", kod=71.0, miktar=1250.0, tutar="3,267.32", ek=None):
+    """UYAP'ın ürün dosyası düzeninde uydurma .ods; değerler başlığın sağındaki sütunlarda da olabilir."""
+    return ods_yap({"StyleSheet": {"N2": "MALİYET PUSULASI", "AL6": "TARİH :", "AO6": "03/09/2026", "B7": "Yapılan İşin Adı    :", "F7": "DENEME", "B9": "Sipariş Kodu    ", "F9": kod, "B10": "Sipariş Açıklama   ", "F10": aciklama,
+        "B12": "Kullanılan Ham Madde ve Yapılan Masraflar", "L12": "Miktar", "S12": "Ölçü", "Y12": "Fiyatı", "AG12": "Tutarı", "AN12": "Genel Toplam",
+        "B13": "YAĞ", "M13": 2, "S13": "AD", "Y13": "1,633.66", "AG13": tutar, "B14": "UN", "M14": 0.5, "S14": "KG", "Y14": 20.25, "AG14": 10.13, "B15": "790 - İlk Madde Malzeme", "AP15": "3,277.45",
+        "B16": "791 - İşçi Ücret ve Giderleri", "AF16": 15.0, "B17": "792 - Memur Ücret ve Giderleri", "AF17": "0,00", "B18": "Maliyet Bedeli(790+791)", "AQ18": "3,292.45",
+        "B20": "Ürünün Adı", "G20": "Miktarı", "R20": "Ölçü", "X20": "Birim Maliyet Fiyatı", "AF20": "Tutarı", "B21": "DENEME", "G21": miktar, "R21": "AD", "X21": 2.62, "AF21": "3,277.45",
+        "B23": "Ürünün Adı", "G23": "Miktarı", "R23": "Ölçü", "X23": "Birim Satış  Fiyatı", "AF23": "Tutarı", "B24": "DENEME", "G24": miktar, "R24": "AD", "X24": 12.5, "AF24": "15,625.00", "X25": "NET  KÂR", "AF25": "1.00", **(ek or {})}})
+
+
 class Okuma(unittest.TestCase):
+    def test_uyap(self):
+        oku = lambda **k: okuyucu.uyap_oku(okuyucu.sayfalar(uyap_dosyasi(**k)))
+        u = oku()
+        self.assertEqual([u[k] for k in ("urun", "siparis", "tarih", "birim", "miktar", "yazilan", "fiyat", "malzeme", "gider")], ["90 GR DENEME ÇÖREĞİ", "71", "2026-09-03", "Adet", 1250, None, 12.5, 3277.45, 15])
+        self.assertEqual(u["kalemler"], [{"ad": "YAĞ", "miktar": 2, "birim": "AD", "fiyat": 1633.66}, {"ad": "UN", "miktar": 0.5, "birim": "KG", "fiyat": 20.25}])
+        self.assertEqual(oku(miktar=1251.0)["yazilan"], 1250)
+        for ek, h in (({"tutar": "3,267.00"}, "tutarı vermiyor"), ({"ek": {"AP15": "9,277.45"}}, "tutmuyor"), ({"ek": {"Y13": "x"}}, "okunamadı"), ({"ek": {"B25": "İKİNCİ", "G25": 4}}, "birden çok")):
+            with self.assertRaisesRegex(okuyucu.OkumaHatasi, h):
+                oku(**ek)
+        with self.assertRaisesRegex(okuyucu.OkumaHatasi, "Excel'den ürün ekle"):
+            okuyucu.oku(uyap_dosyasi())
+        self.assertEqual([okuyucu.uyap_adi(a, 108)[:2] for a in ("108 KG KURU PASTA", "TIRNAK PİDE 3523 ADET", "1,435 ADET PİDE ", "PASTA 250 GR")],
+                         [("KURU PASTA", "Kg"), ("TIRNAK PİDE", "Adet"), ("PİDE", "Adet"), ("PASTA 250 GR", "")])
+        self.assertEqual([okuyucu.uyap_sayi(x) for x in ("1,633.66", "1.633,66", "1,435", "0,00", "79.75", "x")], [1633.66, 1633.66, 1435, 0, 79.75, None])
+        self.assertEqual([okuyucu.benzer(a, ["LAVAŞ (TIRNAK PİDE)", "KARIŞIK PİDE", "EKLER ( 500 GRAM )", "SADE KEK", "MEYVELİ KEK"]) for a in ("TIRNAK PİDE", "KARIŞIK PİDE", "500 GR EKLER", "KEK", "PİDE", "SİMİT")], [0, 1, 2, None, None, None])
+
     def test_ods(self):
         x, o = okuyucu.oku(ornek_excel()), okuyucu.oku(xlsxten_ods(ornek_excel()))
         for a in (*x[0], *o[0]):
@@ -285,6 +311,33 @@ class Sunucu(unittest.TestCase):
         self.assertEqual(len(self.iste("/api/durum")["donemler"]), 1)
         self.iste("/api/yedektendon", yedek)
         self.assertEqual(len(self.iste("/api/durum")["donemler"]), 2)
+
+    def test_urun_al(self):
+        d = self.iste("/api/donem", {"ay": "2027-03"})["id"]
+        a = self.iste("/api/atolye", {"donem_id": d, "ad": "ÇÖREK", "tur": "mal"})["id"]
+        bak = lambda **k: self.iste(f"/api/urunbak?id={a}&ad=%C3%87%C3%96REK.ods", uyap_dosyasi(**k))
+        al = lambda *u: self.iste("/api/urunal", {"atolye_id": a, "kdv": 1, "urunler": u})
+        ps = lambda: next(x for x in self.iste(f"/api/donem?id={d}")["atolyeler"] if x["id"] == a)["pusulalar"]
+        u = bak()
+        self.assertIsNone(u["id"])
+        al(u)
+        p, = ps()
+        self.assertEqual((p["urun"], p["no"], p["kdv"], p["siparis"], p["satislar"]), ("90 GR DENEME ÇÖREĞİ", 1, 1, "71", [{"ad": "90 GR DENEME ÇÖREĞİ", "adet": 1250, "fiyat": 12.5}]))
+        self.iste("/api/pusula", {**p, "urun": "ÇÖREK (90 GRAM)", "giderler": {"ucret": 40}, "kdv": 10})
+        v = bak(miktar=1300.0)
+        self.assertEqual((v["id"], v["dolu"]), (p["id"], [p["id"]]))  # adı değişse de sipariş numarasından tanınır
+        al(v)
+        q, = ps()
+        self.assertEqual((q["urun"], q["giderler"], q["kdv"], q["satislar"][0]["adet"], len(q["kalemler"])), ("ÇÖREK (90 GRAM)", {"ucret": 40}, 10, 1300, 2))
+        self.assertIsNone(bak(kod=72.0)["id"])  # başka sipariş, dolu ürünün üstüne kendiliğinden yazılmaz
+        self.iste("/api/pusula", {**q, "siparis": "", "kalemler": []})
+        self.assertEqual(bak(kod=72.0, aciklama="5 ADET ÇÖREK")["id"], p["id"])  # yeni ayda boş ürün adından bulunur
+        self.assertIn("aynı ürüne", al(v, v)["hata"])
+        self.assertIn("zaten var", al({**v, "id": None, "urun": "çörek (90 gram)"})["hata"])
+        self.assertIn("zaten var", al({**v, "id": None, "urun": "YENİ"}, {**v, "id": None, "urun": "yeni"})["hata"])
+        self.assertEqual(len(ps()), 1)  # hatada yarım kayıt kalmaz
+        self.assertIn("Excel'den al", self.iste(f"/api/urunbak?id={a}", ornek_excel())["hata"])
+        self.iste("/api/sil", {"tur": "donem", "id": d})
 
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []

@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import disaaktar
 import guncelle
 import okuyucu
+import pencere
 
 UYGULAMA, SURUM = "isyurdu-maliyet", guncelle.SURUM
 KAYNAK = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "web"
@@ -156,7 +157,7 @@ def ay_adi(ay):
 
 def durum():
     with closing(baglan()) as b:
-        return {"surum": SURUM, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
+        return {"surum": SURUM, "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
                 "ayar": {r["anahtar"]: r["deger"] for r in b.execute("SELECT * FROM ayar")}}
 
 
@@ -376,6 +377,66 @@ def atolye_al_excel(kid, govde):
     return {"id": x["id"], "urun": len(yeni)}
 
 
+def urun_bak(kid, ad, govde):
+    """UYAP'tan inen tek ürünlük dosyayı okur ve açık atölyedeki hangi ürüne ait olduğunu bulur; kayıt değiştirmez."""
+    try:
+        kitap = okuyucu.sayfalar(govde)
+        if not okuyucu.uyap_mi(kitap):
+            raise Hata("Bu, UYAP'tan inen tek ürünlük maliyet pusulası değil. Bütün atölyenin dosyasını “Excel'den al” düğmesiyle alın.")
+        u = okuyucu.uyap_oku(kitap)
+    except okuyucu.OkumaHatasi as e:
+        raise Hata(str(e))
+    ad = metin(re.sub(r"\.\w+$", "", ad))
+    u["urun"] = u["urun"] or ad or "Ürün"
+    with closing(baglan()) as b:
+        x = tek(b, "atolye", kid)
+        ps = [{**json.loads(p["veri"]), "id": p["id"]} for p in b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (x["id"],))]
+    dolu = lambda p: any(k["miktar"] for k in p["kalemler"])
+    eslesen = [p for p in ps if u["siparis"] and p["siparis"] == u["siparis"]]
+    if len(eslesen) != 1:  # sipariş no tutmazsa ada bakılır; başka siparişle dolu ürünün üstüne kendiliğinden yazılmaz
+        bos = [p for p in ps if not dolu(p)]
+        i = next((i for a in (u["urun"], ad) if (i := okuyucu.benzer(a, [p["urun"] for p in bos])) is not None), None)
+        eslesen = [] if i is None else [bos[i]]
+    if not eslesen and okuyucu.sade(u["urun"]) in {okuyucu.sade(p["urun"]) for p in ps}:
+        u["urun"] += f" (sipariş {u['siparis']})"
+    return {**u, "id": eslesen[0]["id"] if eslesen else None, "dolu": [p["id"] for p in ps if dolu(p)]}
+
+
+def urun_al(b, v):
+    """Seçilen ürünleri tek seferde yazar. Var olan üründe adı, giderleri, KDV'si, hesap kodları ve reçetesi durur."""
+    a = tek(b, "atolye", v.get("atolye_id"))
+    if json.loads(a["veri"])["tur"] != "mal":
+        raise Hata("Hizmet (Ek-38) türündeki atölyeye ürün dosyası alınamaz.")
+    satirlar = b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (a["id"],)).fetchall()
+    ps = {x["id"]: json.loads(x["veri"]) for x in satirlar}
+    ornek, gelen = next(iter(ps.values()), {}), v.get("urunler") or []
+    if not gelen:
+        raise Hata("Alınacak ürün seçilmedi.")
+    idler = [u["id"] for u in gelen if u.get("id")]
+    if len(set(idler)) != len(idler):
+        raise Hata("İki dosya aynı ürüne yazılamaz. Birini “Yeni ürün” yapın.")
+    if any(i not in ps for i in idler):
+        raise Hata("Ürün bu atölyede bulunamadı; silinmiş olabilir.")
+    adlar = {okuyucu.sade(p["urun"]) for p in ps.values()}
+    yedekle(f"aktarma-oncesi-{an()}")
+    no, sira = max((p["no"] for p in ps.values()), default=0), max((x["sira"] for x in satirlar), default=-1)
+    for u in gelen:
+        e = ps.get(u.get("id"))
+        ad = e["urun"] if e else metin(u.get("urun"))
+        if not e:
+            if okuyucu.sade(ad) in adlar:
+                raise Hata(f"“{ad}” adında bir ürün zaten var. Başka bir ad yazın ya da listeden o ürünü seçin.")
+            adlar.add(okuyucu.sade(ad))
+            no, sira = no + 1, sira + 1
+            e = {"birim": u.get("birim"), "no": no, "kdv": sayi(v.get("kdv"), "KDV oranı"), "kodlar": ornek.get("kodlar", {}), "giderler": {}}
+        p = pusula_al({**e, "urun": ad, "siparis": u.get("siparis"), "kalemler": u.get("kalemler"), "satislar": [{"ad": ad, "adet": u.get("miktar"), "fiyat": u.get("fiyat")}]})
+        if u.get("id"):
+            b.execute("UPDATE pusula SET veri=? WHERE id=?", (yaz(p), u["id"]))
+        else:
+            b.execute("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", (a["id"], sira, yaz(p)))
+    return a["id"]
+
+
 def yedekten_don(govde):
     gecici = VERI / "gelen-yedek.db"
     gecici.write_bytes(govde)
@@ -395,7 +456,7 @@ def yedekten_don(govde):
         gecici.unlink(missing_ok=True)
 
 
-KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "ayar": ayar_kaydet, "sil": sil}
+KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "sil": sil}
 SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"),
          "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
 
@@ -486,7 +547,8 @@ class Istek(BaseHTTPRequestHandler):
 
     def isle(self):
         u = urlparse(self.path)
-        yol, kid = u.path, parse_qs(u.query).get("id", [0])[0]
+        s = {k: d[0] for k, d in parse_qs(u.query).items()}
+        yol, kid = u.path, s.get("id", 0)
         if self.govde is None:
             raise Hata("Dosya 50 MB'den büyük olamaz.")
         if yol == "/api/ses":
@@ -513,6 +575,10 @@ class Istek(BaseHTTPRequestHandler):
             return self.yanit(atolye_bak(kid, self.govde))
         if yol == "/api/atolyeal":
             return self.yanit(atolye_al_excel(kid, self.govde))
+        if yol == "/api/urunbak":
+            return self.yanit(urun_bak(kid, s.get("ad", ""), self.govde))
+        if yol == "/api/pencere":
+            return self.yanit({"oldu": pencere.islem(s.get("is"))})
         if yol == "/api/yedektendon":
             yedekten_don(self.govde)
             return self.yanit({})

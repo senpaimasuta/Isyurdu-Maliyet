@@ -17,14 +17,31 @@ import time
 import urllib.request
 from pathlib import Path
 
-SURUM = "1.8"
-YENILIKLER = [  # güncelleme penceresinde görünür; yeni sürümde değiştirilir (en çok 10 satır, 200 harf)
-    "Program bilgisayara kurulur; masaüstüne ve Başlat menüsüne kısayol eklenir.",
-    "Program ekranı kaplayarak açılır.",
-    "Yeni sürüm çıkınca sağ üstte Güncelle düğmesi görünür.",
-    "Eski Excel biçimindeki (.xls) dosyalar da alınır.",
-    "Dosya alınamazsa nedeni, siz kapatana kadar ekranda kalır.",
+# Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
+NOTLAR = [
+    {"surum": "1.9", "tarih": "28.12.2026", "notlar": [
+        "Atölyelere “Excel'den ürün ekle” geldi: UYAP'tan inen ürün dosyaları (.xls, .ods, .xlsx) tek tek ya da topluca alınır.",
+        "Ürün atölyede varsa malzemesi, miktarı ve satış fiyatı yenilenir; ücret, SGK ve öbür giderler yerinde kalır.",
+        "Program tam ekran açılır. Sağ üstte Küçült, Tam ekrandan çık ve Kapat düğmeleri var.",
+        "Yeni sürüm çıkınca program açılışta haber verir ve indirmeyi önerir.",
+        "Güncelleme notları sayfası eklendi."]},
+    {"surum": "1.8", "tarih": "28.12.2026", "notlar": [
+        "Program bilgisayara kurulur; masaüstüne ve Başlat menüsüne kısayol eklenir.",
+        "Yeni sürüm çıkınca sağ üstte Güncelle düğmesi görünür.",
+        "Eski Excel biçimindeki (.xls) dosyalar da alınır.",
+        "Dosya alınamazsa nedeni, siz kapatana kadar ekranda kalır."]},
+    {"surum": "1.7", "tarih": "28.12.2026", "notlar": ["LibreOffice (.ods) dosyaları da alınır."]},
+    {"surum": "1.6", "tarih": "25.12.2026", "notlar": [
+        "Her atölyeye “Excel'den al” ve “Excel'e dök” eklendi.",
+        "Ay, onay sorularak silinebilir; silmeden önce yedek alınır."]},
+    {"surum": "1.5", "tarih": "25.12.2026", "notlar": ["Hizmet atölyelerinde her ürünün ayrı kaydı ve ayrı pusulası (Ek-37) var."]},
+    {"surum": "1.4", "tarih": "25.12.2026", "notlar": ["Sürüm numarası sol altta görünür."]},
+    {"surum": "1.3", "tarih": "25.12.2026", "notlar": ["Hizmet atölyelerine ürün çizelgesi geldi; menüdeki ATÖLYELER yazısı büyüdü."]},
+    {"surum": "1.2", "tarih": "25.12.2026", "notlar": ["Gider dağıtımına Sıfırla düğmesi eklendi."]},
+    {"surum": "1.1", "tarih": "25.12.2026", "notlar": ["Tutar boş bırakılıp Dağıt'a basılınca o gider ürünlerden silinir."]},
+    {"surum": "1.0", "tarih": "25.12.2026", "notlar": ["İlk sürüm: atölye ve ürün maliyetleri, pusula çıktısı, Excel aktarımı ve yedek."]},
 ]
+SURUM, YENILIKLER = NOTLAR[0]["surum"], NOTLAR[0]["notlar"]
 KAYNAK = os.environ.get("MALIYET_GUNCELLEME") or "https://raw.githubusercontent.com/senpaimasuta/Isyurdu-Maliyet/main/"  # değişken yalnız testte
 EXE = "Isyurdu-Maliyet-Kurulum.exe"  # depodaki ad; eski sürümler de bunu arar, değiştirilmemeli
 GECICI = Path(tempfile.gettempdir()) / "isyurdu-maliyet-guncelleme"

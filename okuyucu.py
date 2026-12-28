@@ -458,11 +458,131 @@ def dokum_oku(kitap):
     return {"ad": ad_al(u, 1, 1), "ay": gun(ay)[:7] if isinstance(ay, float) else yazi(ay), "urunler": list(urunler.values())}
 
 
+def uyap_sayi(v):
+    """UYAP sayıları "1,633.66" biçiminde yazıyor; Türkçe "1.633,66" da okunur. En sağdaki ayraç ondalıktır."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = re.sub(r"\s|₺|TL$", "", str(v or "").strip())
+    if "," in s and "." in s:
+        s = s.replace(",", "") if s.rfind(".") > s.rfind(",") else s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", "") if re.fullmatch(r"[1-9]\d{0,2}(,\d{3})+", s) else s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+BIRIMLER = {"ad": "Adet", "adet": "Adet", "kg": "Kg", "gr": "Gr", "lt": "Lt", "mt": "Mt", "m2": "M2", "m3": "M3", "paket": "Paket", "koli": "Koli", "takim": "Takım", "bag": "Bağ"}
+
+
+def uyap_adi(aciklama, miktar):
+    """"407 ADET 500 GR EKLER" -> ("500 GR EKLER", "Adet", 407). Miktar yazılmamışsa ad olduğu gibi kalır."""
+    for m in re.finditer(r"(?<![\w.,])(\d[\d.,]*)\s*([^\W\d_]+[23]?)(?!\w)", aciklama):
+        b, n = sade(m[2]), float(re.sub(r"\D", "", m[1]))
+        if b in BIRIMLER and (n == miktar or b in ("ad", "adet")):
+            return " ".join((aciklama[:m.start()] + " " + aciklama[m.end():]).split()).strip(" -,."), BIRIMLER[b], n
+    return aciklama, "", None
+
+
+def uyap_mi(kitap):
+    return any(s.bul(lambda t: t.startswith("siparis kodu")) and s.bul(lambda t: t == "maliyet pusulasi") for s in kitap)
+
+
+def uyap_oku(kitap):
+    """UYAP'tan inen tek ürünlük maliyet pusulası. Okunan her satır dosyadaki tutarla, toplam da 790 satırıyla karşılaştırılır."""
+    s = next(s for s in kitap if s.bul(lambda t: t.startswith("siparis kodu")))
+
+    def baslik(sinama, *adlar):
+        yer = s.bul(sinama)
+        if not yer:
+            raise OkumaHatasi("Dosyadaki tablo başlıkları bulunamadı.")
+        r, sut = yer[0], [yer[1]]
+        for ad in adlar:
+            c = next((c for (r2, c), v in sorted(s.h.items()) if r2 == r and c > sut[-1] and sade(v).startswith(ad)), None)
+            if c is None:
+                raise OkumaHatasi(f"Dosyadaki tabloda “{ad}” başlığı bulunamadı.")
+            sut.append(c)
+        return r, sut
+
+    def hucre(r, sut, i):  # değer, başlığıyla sonraki başlık arasında herhangi bir sütunda olabilir (birleşik hücreler)
+        son = sut[i + 1] if i + 1 < len(sut) else sut[i] + 12
+        return next((v for c in range(sut[i], son) if (v := s.h.get((r, c))) not in (None, "")), None)
+
+    def yanindaki(ad):
+        yer = s.bul(lambda t: t.startswith(ad))
+        return next((v for c in range(yer[1] + 1, yer[1] + 12) if (v := s.h.get((yer[0], c))) not in (None, "")), None) if yer else None
+
+    r, sut = baslik(lambda t: t.startswith("kullanilan ham"), "miktar", "olcu", "fiyat", "tutar", "genel toplam")
+    kalemler, toplam, dosya_toplam = [], 0, None
+    for r in range(r + 1, s.son + 1):
+        ad = yazi(hucre(r, sut, 0))
+        if re.match(r"790\b", ad):
+            dosya_toplam = next((x for c in range(sut[0] + 1, sut[-1] + 12) if (x := uyap_sayi(s.h.get((r, c)))) is not None), None)
+            break
+        m, f, t = (uyap_sayi(hucre(r, sut, i)) for i in (1, 3, 4))
+        if not ad and m is None and f is None:
+            continue
+        if not ad or m is None or f is None or t is None:
+            raise OkumaHatasi(f"{r}. satırdaki malzeme okunamadı: “{ad}”.")
+        if abs(m * f - t) > 0.02 + m * 0.0051:  # UYAP fiyatı kuruşa yuvarlıyor
+            raise OkumaHatasi(f"{r}. satırda miktar ile fiyatın çarpımı tutarı vermiyor: “{ad}”.")
+        kalemler.append({"ad": ad, "miktar": m, "birim": yazi(hucre(r, sut, 2)), "fiyat": f})
+        toplam += t
+    if dosya_toplam is None:
+        raise OkumaHatasi("Dosyada “790 - İlk Madde Malzeme” satırı bulunamadı.")
+    if abs(toplam - dosya_toplam) > 0.05:
+        raise OkumaHatasi(f"Malzemelerin toplamı ({toplam:.2f}) dosyadaki toplamı ({dosya_toplam:.2f}) tutmuyor.")
+    gider = 0
+    for r2 in range(r + 1, s.son + 1):
+        ad = sade(hucre(r2, sut, 0))
+        if ad.startswith("maliyet bedeli"):
+            break
+        if re.match(r"79[1-7]\b", ad):
+            gider += next((x for c in range(sut[0] + 1, sut[-1] + 12) if (x := uyap_sayi(s.h.get((r2, c)))) is not None), 0)
+
+    satis = next((r2 for (r2, _), v in sorted(s.h.items()) if sade(v).startswith("birim satis")), None)
+    if satis is None:
+        raise OkumaHatasi("Dosyada satış fiyatı tablosu bulunamadı.")
+    sut = [c for (r2, c), v in sorted(s.h.items()) if r2 == satis and yazi(v)]
+    if len(sut) < 5:
+        raise OkumaHatasi("Dosyadaki satış fiyatı tablosu okunamadı.")
+    miktar, fiyat = uyap_sayi(hucre(satis + 1, sut, 1)), uyap_sayi(hucre(satis + 1, sut, 3))
+    if miktar is None or fiyat is None:
+        raise OkumaHatasi("Dosyadaki miktar ya da satış fiyatı okunamadı.")
+    if uyap_sayi(hucre(satis + 2, sut, 1)) is not None and hucre(satis + 2, sut, 0):
+        raise OkumaHatasi("Bu dosyada birden çok ürün var. Her ürün için ayrı dosya indirin.")
+    kod, aciklama = yanindaki("siparis kodu"), yazi(yanindaki("siparis aciklama"))
+    ad, birim, yazilan = uyap_adi(aciklama, miktar)
+    return {"urun": ad, "aciklama": aciklama, "siparis": f"{kod:g}" if isinstance(kod, float) else yazi(kod), "tarih": gun(next((v for (r2, c), v in sorted(s.h.items()) if gun(v)), None)),
+            "birim": birim or BIRIMLER.get(sade(hucre(satis + 1, sut, 2)), "Adet"), "miktar": miktar, "yazilan": yazilan if yazilan not in (None, miktar) else None,
+            "fiyat": fiyat, "kalemler": kalemler, "malzeme": round(toplam, 2), "gider": round(gider, 2)}
+
+
+def kelimeler(ad):
+    return {k for k in re.findall(r"[^\W\d_]+", sade(ad)) if k not in BIRIMLER and k not in ("gram", "kilo", "tane")}
+
+
+def benzer(ad, adaylar):
+    """Adı en çok benzeyen adayın sırası. Kararsız kalınırsa None: yanlış ürüne yazmaktansa kullanıcı seçer."""
+    a, puan = kelimeler(ad), []
+    if a and all(a != kelimeler(x) for x in adaylar) and sum(a < kelimeler(x) for x in adaylar) > 1:
+        return None  # "PİDE" hem karışık hem tırnak pideye uyar
+    for i, x in enumerate(adaylar):
+        b = kelimeler(x)
+        ortak = len(a & b) / len(a | b) if a and b else 0
+        puan.append((ortak + 1 if a == b and a else ortak if ortak > 0.5 or ortak and (a <= b or b <= a) else 0, i))
+    puan.sort(reverse=True)
+    return puan[0][1] if puan and puan[0][0] and (len(puan) < 2 or puan[0][0] > puan[1][0]) else None
+
+
 def oku(veri):
     """Kitaptaki bütün atölyeler: [{ad, tur, sef, tarih, grup, fiyatKdvli, hedef, pusulalar}], imza sahipleri."""
     kitap = sayfalar(veri)
     if dokum_mu(kitap):
         raise OkumaHatasi("Bu, tek atölyenin dökümü. O atölyenin sayfasındaki “Excel'den al” düğmesiyle alın.")
+    if uyap_mi(kitap):
+        raise OkumaHatasi("Bu, UYAP'tan inen tek ürünlük dosya. Ürünün atölyesini açıp “Excel'den ürün ekle” düğmesiyle alın.")
     atolyeler = {}
     for s in kitap:
         p = pusula_oku(s)

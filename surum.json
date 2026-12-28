@@ -1,12 +1,12 @@
 {
- "surum": "1.8",
- "boyut": 10148411,
- "sha256": "249ebf9eb75c5275dae2769653f7be57b509ff9a68627a96e5722633c0752c62",
+ "surum": "1.9",
+ "boyut": 10162416,
+ "sha256": "e2a8e92ce223bb024909e94c39c92f5bb6616376048d8c6fcf8856a6282b0b3e",
  "yenilikler": [
-  "Program bilgisayara kurulur; masaüstüne ve Başlat menüsüne kısayol eklenir.",
-  "Program ekranı kaplayarak açılır.",
-  "Yeni sürüm çıkınca sağ üstte Güncelle düğmesi görünür.",
-  "Eski Excel biçimindeki (.xls) dosyalar da alınır.",
-  "Dosya alınamazsa nedeni, siz kapatana kadar ekranda kalır."
+  "Atölyelere “Excel'den ürün ekle” geldi: UYAP'tan inen ürün dosyaları (.xls, .ods, .xlsx) tek tek ya da topluca alınır.",
+  "Ürün atölyede varsa malzemesi, miktarı ve satış fiyatı yenilenir; ücret, SGK ve öbür giderler yerinde kalır.",
+  "Program tam ekran açılır. Sağ üstte Küçült, Tam ekrandan çık ve Kapat düğmeleri var.",
+  "Yeni sürüm çıkınca program açılışta haber verir ve indirmeyi önerir.",
+  "Güncelleme notları sayfası eklendi."
  ]
 }
