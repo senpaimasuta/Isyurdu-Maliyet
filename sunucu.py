@@ -15,9 +15,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import disaaktar
+import guncelle
 import okuyucu
 
-UYGULAMA, SURUM = "isyurdu-maliyet", "1.7"
+UYGULAMA, SURUM = "isyurdu-maliyet", guncelle.SURUM
 KAYNAK = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "web"
 KOK = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 VERI = Path(os.environ.get("MALIYET_VERI") or KOK / "Veri")
@@ -283,9 +284,15 @@ def excel_oku(govde):
         raise Hata(str(e))
 
 
+def tarih_gerek(atolyeler):
+    if any(not a["tarih"] for a in atolyeler):
+        raise Hata("Dosyada pusula tarihi bulunamadı. “Cilt” yazısının sağındaki kutuda tarih olmalı (örneğin 31.08.2026).")
+
+
 def excel_bak(govde):
     """Kaydetmeden önce ne geleceğini gösterir."""
     atolyeler, _ = excel_oku(govde)
+    tarih_gerek(atolyeler)
     sonuc = []
     with closing(baglan()) as b:
         for a in atolyeler:
@@ -298,8 +305,7 @@ def excel_bak(govde):
 def excel_al(govde):
     """Dosyadaki atölyeleri kendi tarihindeki aya yazar. Aynı atölye o ayda varsa yerine geçer; önce yedek alınır."""
     atolyeler, imza = excel_oku(govde)
-    if any(not a["tarih"] for a in atolyeler):
-        raise Hata("Dosyada pusula tarihi bulunamadı.")
+    tarih_gerek(atolyeler)
     yedekle(f"aktarma-oncesi-{an()}")
     with closing(baglan()) as b, b:
         for a in atolyeler:
@@ -397,6 +403,12 @@ SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 class Istek(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     son_ses, kapanis = time.time(), None
+    cik = False  # güncelleme için program hemen kapansın
+
+    @classmethod
+    def kapat(cls):
+        with KILIT:  # yarım kalan kayıt olmasın
+            cls.cik = True
 
     def log_message(self, *a):
         pass
@@ -450,6 +462,8 @@ class Istek(BaseHTTPRequestHandler):
             return self.yanit((KAYNAK / ad).read_bytes(), tur if tur == "image/png" else tur + "; charset=utf-8")
         if u.path == "/api/kimlik":
             return self.yanit({"uygulama": UYGULAMA, "konum": str(VERI)})
+        if u.path == "/api/surum":
+            return self.yanit(guncelle.durum())
         if u.path == "/api/durum":
             return self.yanit(durum())
         if u.path in ("/api/donem", "/api/disa"):
@@ -480,6 +494,16 @@ class Istek(BaseHTTPRequestHandler):
             return self.yanit({})
         if yol == "/api/kapandi":
             Istek.kapanis = time.time()
+            return self.yanit({})
+        if yol == "/api/surumbak":
+            if not guncelle.denetle():
+                raise Hata("Yeni sürüme bakılamadı. İnternet bağlantısını kontrol edin.")
+            return self.yanit(guncelle.durum())
+        if yol == "/api/guncelle":
+            if not getattr(sys, "frozen", False):
+                raise Hata("Güncelleme yalnız derlenmiş programda çalışır.")
+            if not guncelle.baslat(lambda: yedekle(f"guncelleme-oncesi-{an()}"), Istek.kapat):
+                raise Hata("Yeni sürüm bulunamadı.")
             return self.yanit({})
         if yol == "/api/excelbak":
             return self.yanit(excel_bak(self.govde))

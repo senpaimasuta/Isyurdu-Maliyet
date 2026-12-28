@@ -4,14 +4,18 @@ import json
 import os
 import re
 import subprocess
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 from xml.sax.saxutils import escape
 
 GECICI = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -19,6 +23,8 @@ os.environ["MALIYET_VERI"] = GECICI.name
 
 import openpyxl
 
+import guncelle
+import kurulum
 import okuyucu
 import sunucu
 
@@ -103,6 +109,43 @@ class Okuma(unittest.TestCase):
             z.writestr("content.xml", "bozuk")
         with self.assertRaisesRegex(okuyucu.OkumaHatasi, "ods"):
             okuyucu.oku(c.getvalue())
+
+    def test_ods_ozel(self):
+        """Başka dosyaya bağlantının gizli kopyası, düz XML, parola, yazı olarak tarih, bozuk tarih, eski .xls"""
+        def icerik(veri, *ciftler, ek=None):
+            t = zipfile.ZipFile(io.BytesIO(veri)).read("content.xml").decode()
+            for e, n in ciftler:
+                self.assertIn(e, t)
+                t = t.replace(e, n)
+            c = io.BytesIO()
+            with zipfile.ZipFile(c, "w") as z:
+                z.writestr("content.xml", t)
+                for ad, v in (ek or {}).items():
+                    z.writestr(ad, v)
+            return t.encode(), c.getvalue()
+        veri = xlsxten_ods(ornek_excel())
+        beklenen = okuyucu.oku(veri)
+        self.assertFalse(okuyucu.oku(xlsxten_ods(ornek_excel(haric=True)))[0][0]["fiyatKdvli"])
+        gizli = '<table:table table:name="\'file:///C:/x.xlsx\'#$A"><table:table-source/><table:table-row><table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell></table:table-row></table:table>'
+        duz, bagli = icerik(veri, ("</office:spreadsheet>", gizli + "</office:spreadsheet>"))
+        self.assertEqual(len(okuyucu.sayfalar(bagli)), 2)
+        self.assertEqual((okuyucu.oku(bagli), okuyucu.oku(duz)), (beklenen, beklenen))
+        tarih = 'office:value-type="date" office:date-value="2026-08-31" calcext:value-type="date"><text:p>31.08.26<'
+        self.assertEqual(okuyucu.oku(icerik(veri, (tarih, 'office:value-type="string"><text:p>31.08.2026<'))[1]), beklenen)
+        self.assertEqual(okuyucu.oku(icerik(veri, ("2026-08-31", "bozuk"))[1])[0][0]["tarih"], "")
+        with self.assertRaisesRegex(okuyucu.OkumaHatasi, "parolalı"):
+            okuyucu.oku(icerik(veri, ek={"META-INF/manifest.xml": "<manifest:encryption-data/>"})[1])
+        with self.assertRaisesRegex(okuyucu.OkumaHatasi, "Farklı Kaydet"):
+            okuyucu.oku(b"\xd0\xcf\x11\xe0\xa1\xb1")
+        self.assertEqual([okuyucu.sayi(x) for x in ("1.633,66 TL", "₺ 5", "TL")], [1633.66, 5, None])
+
+    def test_xls(self):
+        """ornek.xls: ornek_excel(haric=True) dosyasının Excel'de .xls olarak kaydedilmiş hâli"""
+        (a,), _ = okuyucu.oku((Path(__file__).parent / "ornek.xls").read_bytes())
+        (b,), _ = okuyucu.oku(ornek_excel(haric=True))
+        a["pusulalar"][0].pop("excel"), b["pusulalar"][0].pop("excel")
+        self.assertEqual(a, b)
+        self.assertEqual((a["pusulalar"][0]["kdv"], a["fiyatKdvli"]), (10, False))  # KDV oranı formülden okunur
 
     def test_pusula(self):
         (a,), _ = okuyucu.oku(ornek_excel())
@@ -242,6 +285,62 @@ class Sunucu(unittest.TestCase):
         self.assertEqual(len(self.iste("/api/durum")["donemler"]), 1)
         self.iste("/api/yedektendon", yedek)
         self.assertEqual(len(self.iste("/api/durum")["donemler"]), 2)
+
+    def test_guncelleme(self):
+        yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []
+        yer.mkdir()
+
+        def yaz(**ek):
+            v = {"surum": "9.10", "boyut": len(ic), "sha256": guncelle.hashlib.sha256(ic).hexdigest(), "yenilikler": ["<b>x</b>"], **ek}
+            (yer / "surum.json").write_text(json.dumps(v), encoding="utf-8")
+
+        def bekle(kosul):
+            son = time.time() + 10
+            while not kosul() and time.time() < son:
+                time.sleep(0.05)
+            self.assertTrue(kosul())
+        baslat = lambda: guncelle.baslat(lambda: olay.append("yedek"), lambda: olay.append("kapat"))
+        (yer / guncelle.EXE).write_bytes(ic)
+        yaz()
+        with mock.patch.multiple(guncelle, KAYNAK=yer.as_uri() + "/", GECICI=inen, SURUM="9.9", _son_denetim=time.time()), \
+                mock.patch.object(guncelle.subprocess, "Popen", lambda a, **k: olay.append(a)):
+            self.assertIsNone(self.iste("/api/surum")["yeni"])
+            self.assertEqual(self.iste("/api/surumbak", {})["yeni"], {"surum": "9.10", "yenilikler": ["<b>x</b>"]})
+            self.assertIn("yalnız derlenmiş", self.iste("/api/guncelle", {})["hata"])
+            yaz(sha256="0" * 64)
+            self.assertTrue(baslat())
+            bekle(lambda: guncelle.DURUM["hata"])
+            self.assertIn("doğrulanamadı", guncelle.DURUM["hata"])
+            self.assertEqual((olay, list(inen.iterdir())), ([], []))
+            for bozuk in ({"surum": "x"}, {"boyut": -1}, {"sha256": "../"}):
+                yaz(**bozuk)
+                self.assertRaises(ValueError, guncelle.bilgi_al)
+            (yer / "surum.json").unlink()
+            self.assertIn("bakılamadı", self.iste("/api/surumbak", {})["hata"])
+            yaz(surum="9.9")
+            self.assertIsNone(self.iste("/api/surumbak", {})["yeni"])
+            self.assertFalse(baslat())
+            yaz()
+            guncelle.denetle()
+            self.assertTrue(baslat())
+            bekle(lambda: "kapat" in olay)
+            self.assertEqual((olay[0], olay[1][1], olay[2]), ("yedek", "--guncelle", "kapat"))
+            self.assertEqual(Path(olay[1][0]).read_bytes(), ic)
+        guncelle.DURUM.update(asama="", yeni=None, hata="")
+
+    def test_kurulum_kayitlari_tasir(self):
+        yer = Path(GECICI.name) / "Kurulum"
+        eski = yer / "Masaustu" / kurulum.AD / "Veri"
+        eski.mkdir(parents=True)
+        with closing(sqlite3.connect(eski / "maliyet.db")) as b, b:
+            b.execute("CREATE TABLE x AS SELECT 7 AS n")
+        with mock.patch.object(kurulum, "DENEME", str(yer)):
+            self.assertEqual(kurulum.eski_veri(), eski)
+            kurulum.veriyi_kopyala(eski)
+            self.assertIsNone(kurulum.eski_veri())  # kurulu programın kayıtlarının üstüne yazılmaz
+            with closing(sqlite3.connect(kurulum.yerler()[0] / "Veri" / "maliyet.db")) as b:
+                self.assertEqual(b.execute("SELECT n FROM x").fetchone()[0], 7)
+        self.assertTrue((eski / "maliyet.db").exists())
 
     def test_disaridan_istek(self):
         self.assertEqual(self.iste("/api/durum", basliklar={"Origin": "http://kotu.example"})["kod"], 403)

@@ -1,13 +1,16 @@
-"""Maliyet pusulası dosyalarını (Ek-37 / Ek-38; Excel .xlsx ya da LibreOffice .ods) okur. Yalnız standart kütüphane kullanır.
+"""Maliyet pusulası dosyalarını (Ek-37 / Ek-38; Excel .xlsx ve .xls, LibreOffice .ods) okur. Yalnız eski .xls için xlrd gerekir.
 
 Sayfalardaki satır yerleri ürüne göre değiştiği için hücre adresine değil, satır başlıklarına bakılır.
 """
 import io
 import re
+import struct
 import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
+
+import xlrd
 
 A = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -37,7 +40,7 @@ def sayi(v):
     """Sayı ya da "1.633,66" biçimindeki yazı. Okunamazsa None."""
     if isinstance(v, (int, float)):
         return float(v)
-    s = str(v or "").strip().replace("\xa0", "").replace(" ", "")
+    s = re.sub(r"\s|₺|TL$", "", str(v or "").strip())
     if "," in s:
         s = s.replace(".", "").replace(",", ".")
     try:
@@ -98,8 +101,10 @@ def ods_deger(c):
     if tur in ("float", "currency", "percentage"):
         return float(c.get(O + "value"))
     if tur == "date":
-        t = datetime.fromisoformat(c.get(O + "date-value")[:19])
-        return (t - datetime(1899, 12, 30)) / timedelta(days=1)
+        try:
+            return (datetime.fromisoformat(c.get(O + "date-value")[:19]) - datetime(1899, 12, 30)) / timedelta(days=1)
+        except (TypeError, ValueError):  # bozuk tek bir tarih bütün dosyayı okunamaz yapmasın
+            return ods_yazi(c) or None
     if tur == "boolean":
         return float(c.get(O + "boolean-value") == "true")
     y = ods_yazi(c)
@@ -108,10 +113,12 @@ def ods_deger(c):
     return c.get(O + "string-value") or y or None
 
 
-def ods_sayfalar(z):
-    kok = ET.fromstring(z.read("content.xml"))
+def ods_sayfalar(veri):
+    kok = ET.fromstring(veri)
     sonuc, toplam = [], 0
     for s in kok.iter(T + "table"):
+        if s.find(T + "table-source") is not None:
+            continue  # başka dosyaya bağlantının LibreOffice'te saklanan gizli kopyası; kitabın sayfası değil
         h, f, r = {}, {}, 0
         for satir in s.iter(T + "table-row"):
             tekrar, dolu, c = int(satir.get(T + "number-rows-repeated") or 1), [], 0
@@ -136,17 +143,60 @@ def ods_sayfalar(z):
                             if fo:
                                 f[yer] = re.sub(r"^(\w+:)?=", "", fo)
             r += tekrar
-        sonuc.append(Sayfa(s.get(T + "name"), h, f))
+        sonuc.append(Sayfa(s.get(T + "name").replace("_", " "), h, f))  # Excel .ods kaydederken sayfa adındaki boşluğu "_" yapar
     return sonuc
 
 
-def sayfalar(veri):
+def xls_formuller(k, no):
+    """xlrd formülleri vermez. Yalnız gereken biçim okunur: "… / sayı" ile biten formül (KDV oranı bundan bulunur)."""
+    f, yer, bas = {}, k._sh_abs_posn[no], k._sheet_list[no]
+    if k.biff_version < 80 or bas is None:
+        return f
+    while yer + 4 <= len(k.mem):
+        tur, boy = struct.unpack_from("<HH", k.mem, yer)
+        if tur == 0x0A:  # sayfa sonu
+            break
+        if tur == 0x06 and boy >= 22:
+            r, c = struct.unpack_from("<HH", k.mem, yer + 4)
+            n, = struct.unpack_from("<H", k.mem, yer + 24)
+            kod = bytes(k.mem[yer + 26:yer + 26 + n])
+            f[r + 1, c + 1] = f"/{struct.unpack('<d', kod[-9:-1])[0]:g}" if len(kod) >= 10 and kod[-1] == 6 and kod[-10] == 0x1F else "?"
+        yer += 4 + boy
+    return f
+
+
+def xls_sayfalar(veri):
+    """Eski Excel biçimi (.xls); LibreOffice de bu biçimde kaydedebilir."""
     try:
+        k = xlrd.open_workbook(file_contents=veri, logfile=io.StringIO(), on_demand=True)  # on_demand: formüller için ham veri bellekte kalsın
+        sonuc = []
+        for no, s in enumerate(k.sheets()):
+            h = {}
+            for r in range(s.nrows):
+                for c, x in enumerate(s.row(r)):
+                    if x.ctype == xlrd.XL_CELL_TEXT and x.value or x.ctype in (xlrd.XL_CELL_NUMBER, xlrd.XL_CELL_DATE, xlrd.XL_CELL_BOOLEAN):
+                        h[r + 1, c + 1] = x.value if x.ctype == xlrd.XL_CELL_TEXT else float(x.value)
+            sonuc.append(Sayfa(s.name, h, xls_formuller(k, no)))
+        return sonuc
+    except Exception as e:  # xlrd bozuk dosyada çok çeşitli hatalar verir
+        if "encrypted" in str(e).lower():
+            raise OkumaHatasi("Bu dosya parolalı. Açıp Farklı Kaydet ile parolasız kaydedin.")
+        raise OkumaHatasi("Bu .xls dosyası okunamadı. Dosyayı açıp Farklı Kaydet ile .xlsx ya da .ods olarak kaydedin, onu seçin.")
+
+
+def sayfalar(veri):
+    if veri[:4] == b"\xd0\xcf\x11\xe0":
+        return xls_sayfalar(veri)
+    try:
+        if veri[:200].lstrip(b"\xef\xbb\xbf \r\n").startswith(b"<?xml"):
+            return ods_sayfalar(veri)  # LibreOffice'in düz XML biçimi (.fods)
         z = zipfile.ZipFile(io.BytesIO(veri))
         if sum(i.file_size for i in z.infolist()) > EN_BUYUK_ACILMIS:
             raise OkumaHatasi("Dosya çok büyük.")
         if "content.xml" in z.namelist():
-            return ods_sayfalar(z)
+            if "META-INF/manifest.xml" in z.namelist() and b"encryption-data" in z.read("META-INF/manifest.xml"):
+                raise OkumaHatasi("Bu dosya parolalı. LibreOffice'te açıp Farklı Kaydet ile parolasız kaydedin.")
+            return ods_sayfalar(z.read("content.xml"))
         ortak = []
         if "xl/sharedStrings.xml" in z.namelist():
             ortak = ["".join(t.text or "" for t in si.iter(A + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(A + "si")]
@@ -175,10 +225,15 @@ def sayfalar(veri):
     except OkumaHatasi:
         raise
     except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, IndexError, TypeError, AttributeError):
-        raise OkumaHatasi("Bu dosya okunamadı. Parolasız bir Excel (.xlsx) ya da LibreOffice (.ods) dosyası olmalı.")
+        raise OkumaHatasi("Bu dosya okunamadı. Parolasız bir Excel (.xlsx, .xls) ya da LibreOffice (.ods) dosyası olmalı.")
 
 
 def gun(v):
+    if isinstance(v, str) and (m := re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](20\d\d)", v.strip())):  # yazı olarak girilmiş tarih
+        try:
+            return date(int(m[3]), int(m[2]), int(m[1])).isoformat()
+        except ValueError:
+            return ""
     return (date(1899, 12, 30) + timedelta(days=int(v))).isoformat() if isinstance(v, float) and 36526 < v < 73050 else ""
 
 

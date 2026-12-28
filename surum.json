@@ -1,0 +1,12 @@
+{
+ "surum": "1.8",
+ "boyut": 10148411,
+ "sha256": "249ebf9eb75c5275dae2769653f7be57b509ff9a68627a96e5722633c0752c62",
+ "yenilikler": [
+  "Program bilgisayara kurulur; masaüstüne ve Başlat menüsüne kısayol eklenir.",
+  "Program ekranı kaplayarak açılır.",
+  "Yeni sürüm çıkınca sağ üstte Güncelle düğmesi görünür.",
+  "Eski Excel biçimindeki (.xls) dosyalar da alınır.",
+  "Dosya alınamazsa nedeni, siz kapatana kadar ekranda kalır."
+ ]
+}
