@@ -1,4 +1,4 @@
-"""Maliyet pusulası Excel'lerini (Ek-37 / Ek-38) okur. Yalnız standart kütüphane kullanır.
+"""Maliyet pusulası dosyalarını (Ek-37 / Ek-38; Excel .xlsx ya da LibreOffice .ods) okur. Yalnız standart kütüphane kullanır.
 
 Sayfalardaki satır yerleri ürüne göre değiştiği için hücre adresine değil, satır başlıklarına bakılır.
 """
@@ -7,11 +7,11 @@ import re
 import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 A = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-EN_BUYUK_ACILMIS = 200 * 1024 * 1024
+EN_BUYUK_ACILMIS, EN_COK_HUCRE = 200 * 1024 * 1024, 2_000_000
 
 # Hesap satırı -> gider anahtarı. Sıra önemli: "Diğer Hizmet", "Hizmet"ten önce aranır.
 GIDER_ESLE = (
@@ -68,11 +68,85 @@ class Sayfa:
         return None
 
 
+O = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+T = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+Y = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+CALCEXT = "{urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0}"
+
+
+def ods_yazi(e):
+    """Hücrenin yazısı; paragraflar alt alta. Boşluk ve sekme ayrı etikettir, hücreye iliştirilen açıklama yazıya katılmaz."""
+    def ic(x):
+        s = x.text or ""
+        for c in x:
+            if c.tag == Y + "s":
+                s += " " * min(int(c.get(Y + "c") or 1), 1000)
+            elif c.tag in (Y + "tab", Y + "line-break"):
+                s += " "
+            elif c.tag != O + "annotation":
+                s += ic(c)
+            s += c.tail or ""
+        return s
+    return "\n".join(ic(p) for p in e.findall(Y + "p"))
+
+
+def ods_deger(c):
+    """LibreOffice hücresi -> xlsx'teki karşılığı: sayı, yazı ya da None. Tarih, Excel'deki gibi gün sayısı olur."""
+    tur = c.get(O + "value-type")
+    if c.get(CALCEXT + "value-type") == "error":
+        return None
+    if tur in ("float", "currency", "percentage"):
+        return float(c.get(O + "value"))
+    if tur == "date":
+        t = datetime.fromisoformat(c.get(O + "date-value")[:19])
+        return (t - datetime(1899, 12, 30)) / timedelta(days=1)
+    if tur == "boolean":
+        return float(c.get(O + "boolean-value") == "true")
+    y = ods_yazi(c)
+    if re.fullmatch(r"#(REF|N/A|DIV/0|VALUE|NAME|NUM|NULL)[!?]?|(Err|Hata):\d+", y):
+        return None
+    return c.get(O + "string-value") or y or None
+
+
+def ods_sayfalar(z):
+    kok = ET.fromstring(z.read("content.xml"))
+    sonuc, toplam = [], 0
+    for s in kok.iter(T + "table"):
+        h, f, r = {}, {}, 0
+        for satir in s.iter(T + "table-row"):
+            tekrar, dolu, c = int(satir.get(T + "number-rows-repeated") or 1), [], 0
+            for hucre in satir:
+                if hucre.tag not in (T + "table-cell", T + "covered-table-cell"):
+                    continue
+                n = int(hucre.get(T + "number-columns-repeated") or 1)
+                v, fo = ods_deger(hucre), hucre.get(T + "formula")
+                if v is not None or fo:
+                    dolu.append((c, n, v, fo))
+                c += n
+            if dolu:  # boş satır ve sütunlar binlerce kez tekrarlanır; yalnız dolu olanlar açılır
+                toplam += tekrar * sum(n for _, n, _, _ in dolu)
+                if toplam > EN_COK_HUCRE:
+                    raise OkumaHatasi("Dosyada çok fazla dolu hücre var.")
+                for i in range(tekrar):
+                    for c0, n, v, fo in dolu:
+                        for j in range(n):
+                            yer = r + i + 1, c0 + j + 1
+                            if v is not None:
+                                h[yer] = v
+                            if fo:
+                                f[yer] = re.sub(r"^(\w+:)?=", "", fo)
+            r += tekrar
+        sonuc.append(Sayfa(s.get(T + "name"), h, f))
+    return sonuc
+
+
 def sayfalar(veri):
     try:
         z = zipfile.ZipFile(io.BytesIO(veri))
         if sum(i.file_size for i in z.infolist()) > EN_BUYUK_ACILMIS:
             raise OkumaHatasi("Dosya çok büyük.")
+        if "content.xml" in z.namelist():
+            return ods_sayfalar(z)
         ortak = []
         if "xl/sharedStrings.xml" in z.namelist():
             ortak = ["".join(t.text or "" for t in si.iter(A + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(A + "si")]
@@ -100,8 +174,8 @@ def sayfalar(veri):
         return sonuc
     except OkumaHatasi:
         raise
-    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, IndexError):
-        raise OkumaHatasi("Bu dosya okunamadı. Excel çalışma kitabı (.xlsx) olmalı.")
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, IndexError, TypeError, AttributeError):
+        raise OkumaHatasi("Bu dosya okunamadı. Parolasız bir Excel (.xlsx) ya da LibreOffice (.ods) dosyası olmalı.")
 
 
 def gun(v):

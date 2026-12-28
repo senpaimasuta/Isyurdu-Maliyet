@@ -2,14 +2,17 @@
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 GECICI = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ["MALIYET_VERI"] = GECICI.name
@@ -38,7 +41,69 @@ def ornek_excel(haric=False, miktar=100, malzeme2="1.633,66"):
     return c.getvalue()
 
 
+def ods_yap(sayfalar):
+    """LibreOffice Calc'ın yazdığı biçimde .ods: {ad: {hücre: değer ya da (formül, değer)}}. Boşluklar tekrar sayısıyla yazılır."""
+    def hucre(v):
+        fo = ""
+        if isinstance(v, tuple):
+            fo, v = f' table:formula="of:{escape(v[0])}"', v[1]
+        if v == "#HATA":
+            return f'<table:table-cell{fo} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>#DIV/0!</text:p></table:table-cell>'
+        if isinstance(v, datetime):
+            return f'<table:table-cell{fo} office:value-type="date" office:date-value="{v:%Y-%m-%d}" calcext:value-type="date"><text:p>31.08.26</text:p></table:table-cell>'
+        if isinstance(v, (int, float)):
+            return f'<table:table-cell{fo} office:value-type="float" office:value="{v}" calcext:value-type="float"><text:p>x</text:p></table:table-cell>'
+        y = escape(v).replace("  ", ' <text:s/>')
+        return f'<table:table-cell{fo} office:value-type="string" calcext:value-type="string"><office:annotation><text:p>açıklama</text:p></office:annotation><text:p><text:span>{y}</text:span></text:p></table:table-cell>'
+    x = ""
+    for ad, hucreler in sayfalar.items():
+        satirlar, son = {}, 0
+        for h, v in hucreler.items():
+            m = re.match(r"([A-Z]+)(\d+)", h)
+            satirlar.setdefault(int(m[2]), {})[okuyucu.sutun_no(m[1])] = v
+        x += f'<table:table table:name="{escape(ad)}"><table:table-column table:number-columns-repeated="16384"/>'
+        for r in sorted(satirlar):
+            if r - son > 1:
+                x += f'<table:table-row table:number-rows-repeated="{r - son - 1}"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>'
+            x += "<table:table-row>"
+            once = 0
+            for c in sorted(satirlar[r]):
+                if c - once > 1:
+                    x += f'<table:covered-table-cell table:number-columns-repeated="{c - once - 1}"/>'
+                x += hucre(satirlar[r][c])
+                once = c
+            x += f'<table:table-cell table:number-columns-repeated="{16384 - once}"/></table:table-row>'
+            son = r
+        x += f'<table:table-row table:number-rows-repeated="{1048576 - son}"><table:table-cell table:number-columns-repeated="16384"/></table:table-row></table:table>'
+    ns = " ".join(f'xmlns:{k}="urn:oasis:names:tc:opendocument:xmlns:{k}:1.0"' for k in ("office", "table", "text"))
+    c = io.BytesIO()
+    with zipfile.ZipFile(c, "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        z.writestr("content.xml", f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {ns} xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"><office:body><office:spreadsheet>{x}</office:spreadsheet></office:body></office:document-content>')
+    return c.getvalue()
+
+
+def xlsxten_ods(veri):
+    k = openpyxl.load_workbook(io.BytesIO(veri))
+    cevir = lambda v: (v.replace("AS22", "[.AS22]"), 1) if isinstance(v, str) and v.startswith("=") else v
+    return ods_yap({s.title: {h.coordinate: cevir(h.value) for r in s.iter_rows() for h in r if h.value is not None} for s in k})
+
+
 class Okuma(unittest.TestCase):
+    def test_ods(self):
+        x, o = okuyucu.oku(ornek_excel()), okuyucu.oku(xlsxten_ods(ornek_excel()))
+        for a in (*x[0], *o[0]):
+            for p in a["pusulalar"]:
+                p.pop("excel")  # xlsx örneğinde formülün sonucu yazılı değil
+        self.assertEqual(o, x)
+        s, = okuyucu.sayfalar(ods_yap({"S": {"B2": "a  b", "D5": "#HATA", "E5": ("=1+1", 2), "C9": datetime(2026, 8, 31)}}))
+        self.assertEqual((s.h, s.f, okuyucu.gun(s.al(9, "C"))), ({(2, 2): "a  b", (5, 5): 2.0, (9, 3): 46265.0}, {(5, 5): "1+1"}, "2026-08-31"))
+        c = io.BytesIO()
+        with zipfile.ZipFile(c, "w") as z:
+            z.writestr("content.xml", "bozuk")
+        with self.assertRaisesRegex(okuyucu.OkumaHatasi, "ods"):
+            okuyucu.oku(c.getvalue())
+
     def test_pusula(self):
         (a,), _ = okuyucu.oku(ornek_excel())
         p = a["pusulalar"][0]
@@ -154,6 +219,8 @@ class Sunucu(unittest.TestCase):
                      (lambda u, m: u.__setitem__("G6", -3), "eksi olamaz"), (lambda u, m: m.__setitem__("A2", "YOK"), "sayfasında yok"), (lambda u, m: u.__setitem__("G6", "=1+1"), "okunamadı")):
             self.assertIn(h, self.iste(f"/api/atolyeal?id={kid}", degis(f))["hata"])
         self.assertIn("tek atölyenin dökümü", self.iste("/api/excelbak", ham)["hata"])
+        self.iste(f"/api/atolyeal?id={kid}", xlsxten_ods(degis(ekle)))  # LibreOffice'te kaydedilen döküm de geri alınır
+        self.assertEqual(self.iste(f"/api/donem?id={r['donem']}")["atolyeler"][0]["pusulalar"][1]["satislar"], n["satislar"])
         self.iste(f"/api/atolyeal?id={kid}", ornek_excel())  # kurumun pusula Excel'i de aynı düğmeden alınır
         self.assertEqual(self.iste(f"/api/donem?id={r['donem']}")["atolyeler"][0]["pusulalar"][0]["satislar"][0]["adet"], 100)
 

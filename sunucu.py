@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import disaaktar
 import okuyucu
 
-UYGULAMA, SURUM = "isyurdu-maliyet", "1.6"
+UYGULAMA, SURUM = "isyurdu-maliyet", "1.7"
 KAYNAK = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "web"
 KOK = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 VERI = Path(os.environ.get("MALIYET_VERI") or KOK / "Veri")
