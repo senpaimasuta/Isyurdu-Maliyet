@@ -135,6 +135,17 @@ class Okuma(unittest.TestCase):
         self.assertEqual((l[0]["yerler"], l[2]["birimFarki"], l[3]["birimFarki"]), ({"B": 6, "A": 2}, "KG", ""))
         self.assertAlmostEqual(sum(x["kullanilan"] for x in l) + sum(x["miktar"] for x in yok), sum(x["miktar"] for x in kul))
         self.assertEqual([(x["ad"], x["miktar"], x["tutar"], x["yerler"]) for x in yok], [("YOK", 3, 9, {"A": 2, "B": 1})])
+        # ay sonunda kalan sonraki ayın başıdır; arada kaydı olmayan ay atlanmaz, elle eklenen kendi ayında başlar
+        h = lambda t, m: {"tarih": t, "miktar": m}
+        u = lambda ay, m, ad="UN": {**k(ad, m, 10), "ay": ay}
+        l = [{**s(1, "UN", 10, 10), "hareketler": [h("2026-07-01", 1), h("2026-10-05", 4)]}, {**s(2, "TUZ", 3, 1), "ay": "2026-09"}, s(3, "ÇAY", 2, 5)]
+        kul2 = [u("2026-08", 4), u("2026-08", 2, "ÇAY"), u("2026-09", 9), u("2026-11", 1), u("2026-11", 1, "YOK")]
+        bak = lambda ay: [(x["ad"], x["acilis"], x["giren"], x["kullanilan"], x["kalan"], x["biten"]) for x in depo.aylik(l, kul2, "2026-08", ay)[0]]
+        self.assertEqual(bak("2026-08"), [("UN", 10, 11, 4, 7, False), ("ÇAY", 2, 2, 2, 0, False)])
+        self.assertEqual(bak("2026-09"), [("UN", 7, 7, 9, -2, False), ("TUZ", 3, 3, 0, 3, False), ("ÇAY", 0, 0, 0, 0, True)])
+        self.assertEqual((bak("2026-10")[0], bak("2026-11")[0], bak("2027-02")[0]), (("UN", -2, 2, 0, 2, False), ("UN", 2, 2, 1, 1, False), ("UN", 1, 1, 0, 1, False)))
+        self.assertEqual([len(depo.aylik(l, kul2, "2026-08", ay)[1]) for ay in ("2026-10", "2026-11")], [0, 1])
+        self.assertEqual([len(x["hareketler"]) for x in depo.aylik(l, kul2, "2026-08", "2026-11")[0]], [2, 0, 0])
         d = depo.dokum(kul)
         self.assertEqual([(a["ad"], a["tutar"], len(a["malzemeler"])) for a in d["atolyeler"]], [("A", 68.3, 4), ("B", 63, 2)])
         self.assertAlmostEqual(sum(x["tutar"] for x in d["malzemeler"]), d["tutar"])
@@ -414,16 +425,21 @@ class Sunucu(unittest.TestCase):
         self.assertEqual((un()["kullanilan"], un()["kalan"], un()["birimFarki"]), (3, 7, ""))  # listeden önceki ay düşülmez
         self.iste("/api/depoayar", {"baslangic": "2026-11"})
         self.assertEqual((un()["kalan"], oku()["tarih"]), (6, "2026-12-28"))
+        ayda = lambda ay: (lambda x: (x["ay"], x["satirlar"][1]["acilis"], x["satirlar"][1]["kullanilan"], x["satirlar"][1]["kalan"]))(self.iste("/api/depo?ay=" + ay))
+        self.assertEqual([ayda(a) for a in ("2026-10", "2026-11", "2026-12", "2027-01")], [("2026-11", 10, 1, 9)] * 2 + [("2026-12", 9, 0, 9), ("2027-01", 9, 3, 6)])
+        self.assertEqual((oku()["ayAdi"], oku()["oncekiAdi"]), ("Ocak 2027", "Aralık 2026"))
+        self.assertIn("Ay seçilmeli", self.iste("/api/depo?ay=x")["hata"])
         self.iste("/api/depohareket", {"id": un()["id"], "miktar": 5, "tarih": "2027-01-02"})
         self.assertEqual(un()["kalan"], 11)
         self.assertIn("bu kadar", self.iste("/api/depohareket", {"id": un()["id"], "miktar": -16, "tarih": "2027-01-02"})["hata"])
         self.assertEqual(self.iste("/api/depobak", depo_dosyasi())["hareket"], 1)
         self.iste("/api/depohareket", {"id": un()["id"], "sil": 0})
         self.assertEqual(un()["kalan"], 6)
-        y = self.iste("/api/depo", {"ad": "YENİ", "birim": "Paket", "miktar": 2, "fiyat": 1.5})["id"]
+        y = self.iste("/api/depo", {"ad": "YENİ", "birim": "Paket", "miktar": 2, "fiyat": 1.5, "ay": "2027-01"})["id"]
+        self.assertEqual(len(self.iste("/api/depo?ay=2026-12")["satirlar"]), 3)  # o ay henüz yoktu
         self.assertEqual((oku()["satirlar"][-1]["ad"], oku()["satirlar"][-1]["el"]), ("YENİ", True))
         k = openpyxl.load_workbook(io.BytesIO(self.iste("/api/depodisa", ham=True)))
-        self.assertEqual([k["Depo"].cell(6, c).value for c in (1, 4, 6, 7)], ["UN", 10, 4, "=D6+E6-F6"])
+        self.assertEqual([k["Depo"].cell(6, c).value for c in (1, 4, 6, 7)], ["UN", 9, 3, "=D6+E6-F6"])
         self.iste("/api/sil", {"tur": "depo", "id": y})
         self.assertEqual(len(oku()["satirlar"]), 3)
         x = self.iste("/api/dokum?ilk=2026-11&son=2027-01&atolye=DEPOLU")
@@ -438,8 +454,15 @@ class Sunucu(unittest.TestCase):
         b = sqlite3.connect(":memory:")  # deposu olmayan eski yedekten dönülebilir
         b.executescript(sunucu.SEMA + "DROP TABLE depo; PRAGMA user_version=1;")
         self.iste("/api/yedektendon", b.serialize())
-        b.close()
         self.assertEqual(oku()["satirlar"], [])
+        # 2.2'de düşüm pusulalardan sonra başlıyorsa bir kez son pusula ayına çekilir; sonradan seçilen ay korunur
+        b.executescript("""INSERT INTO donem (ay, tarih) VALUES ('2026-08', '2026-08-31'); INSERT INTO ayar VALUES ('depo', '{"tarih": "2026-12-28", "baslangic": "2026-12"}');""")
+        self.iste("/api/yedektendon", b.serialize())
+        b.close()
+        self.assertEqual((oku()["baslangic"], oku()["tarih"]), ("2026-08", "2026-12-28"))
+        self.iste("/api/depoayar", {"baslangic": "2026-10"})
+        sunucu.yukselt()
+        self.assertEqual(oku()["baslangic"], "2026-10")
 
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []

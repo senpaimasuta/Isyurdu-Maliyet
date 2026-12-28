@@ -1,8 +1,9 @@
 {
- "surum": "2.2",
- "boyut": 10186091,
- "sha256": "377f1e540694c8f95728fec9cd5fd8c7b039ae52c3448a9f8d0eda48ed52b6ed",
+ "surum": "2.3",
+ "boyut": 10189931,
+ "sha256": "cb1fe61cf9939309be28b70e8e2f5515b02414afc94fb939ec5405d5ebd7dda3",
  "yenilikler": [
-  "Pusulada sağdaki amortisman bilgisi artık hep görünür: eklenecek tutarı kuruşuyla söyler, fark kalmadıysa bunu da yazar."
+  "Depo, ürünlerde kullanılan malzemeyi son pusula ayından başlayarak kendiliğinden düşer. Önceden liste tarihi pusulalardan yeniyse hiçbir şey düşmüyordu.",
+  "Depo her ay için ayrı görünür: ay sonunda kalan malzeme, yeni ayın deposu olur. Eski ayda düzeltme yapılırsa sonraki aylar da güncellenir."
  ]
 }

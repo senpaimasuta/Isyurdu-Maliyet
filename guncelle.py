@@ -19,6 +19,9 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.3", "tarih": "28.12.2026", "notlar": [
+        "Depo, ürünlerde kullanılan malzemeyi son pusula ayından başlayarak kendiliğinden düşer. Önceden liste tarihi pusulalardan yeniyse hiçbir şey düşmüyordu.",
+        "Depo her ay için ayrı görünür: ay sonunda kalan malzeme, yeni ayın deposu olur. Eski ayda düzeltme yapılırsa sonraki aylar da güncellenir."]},
     {"surum": "2.2", "tarih": "28.12.2026", "notlar": [
         "Pusulada sağdaki amortisman bilgisi artık hep görünür: eklenecek tutarı kuruşuyla söyler, fark kalmadıysa bunu da yazar."]},
     {"surum": "2.1", "tarih": "28.12.2026", "notlar": [

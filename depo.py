@@ -63,6 +63,24 @@ def hesapla(satirlar, kullanim):
     return sonuc, sorted(({**e, "miktar": yuvar(e["miktar"]), "tutar": yuvar(e["tutar"])} for e in olmayan.values()), key=lambda e: -e["tutar"])
 
 
+def aylik(satirlar, kullanim, ilk, ay):
+    """Deponun istenen aydaki hâli. Her ayın başındaki miktar bir önceki ayın sonunda kalandır; geçmiş ay düzeltilirse sonrakiler de değişir.
+
+    Elle eklenen malzeme eklendiği aydan başlar. Başlangıçtan önceki tarihli giriş çıkış ilk ayda sayılır.
+    """
+    bas = {s["id"]: max(ilk, s.get("ay") or ilk) for s in satirlar}
+    aylar = {ilk, ay, *bas.values(), *(k["ay"] for k in kullanim), *(h["tarih"][:7] for s in satirlar for h in s["hareketler"])}
+    kalan = {}
+    for a in sorted(x for x in aylar if ilk <= x <= ay):
+        l = [{**s, "miktar": s["miktar"] if bas[s["id"]] == a else kalan[s["id"]], "hareketler": [h for h in s["hareketler"] if max(bas[s["id"]], h["tarih"][:7]) == a]}
+             for s in satirlar if bas[s["id"]] <= a]
+        sonuc, olmayan = hesapla(l, [k for k in kullanim if k["ay"] == a])
+        kalan = {s["id"]: s["kalan"] for s in sonuc}
+    asil = {s["id"]: s for s in satirlar}
+    return [{**s, "acilis": s["miktar"], "miktar": asil[s["id"]]["miktar"], "hareketler": asil[s["id"]]["hareketler"], "ilkAy": bas[s["id"]],
+             "biten": bas[s["id"]] < ay and not (s["miktar"] or s["hareketler"] or s["kullanilan"])} for s in sonuc], olmayan
+
+
 def dokum(kullanim):
     """Hangi atölye hangi malzemeden ne kadar, kaç liralık kullanmış; tutar pusuladaki fiyatla hesaplanır."""
     atolyeler, hepsi = {}, {}

@@ -68,7 +68,13 @@ def yukselt():
     """Eksik tabloları açar. Eski kayıtlardaki hizmet atölyelerini bir kez ürün düzenine çevirir; önce yedek alır."""
     with closing(baglan()) as b, b:
         b.executescript(SEMA)
-        if b.execute("PRAGMA user_version").fetchone()[0] >= 1:
+        surum = b.execute("PRAGMA user_version").fetchone()[0]
+        if surum < 2:  # 2.2 ve öncesi düşümü listenin ayından başlatıyordu; pusulalar daha eskiyse hiçbir şey düşmüyordu
+            bilgi, son = depo_bilgi(b), son_ay(b)
+            if son and bilgi["baslangic"] > son and b.execute("SELECT 1 FROM ayar WHERE anahtar='depo'").fetchone():
+                depo_bilgi_yaz(b, {**bilgi, "baslangic": son})
+            b.execute("PRAGMA user_version=2")
+        if surum >= 1:
             return
         hizmet = [(x, v) for x in b.execute("SELECT * FROM atolye ORDER BY donem_id, sira, id").fetchall() if (v := json.loads(x["veri"]))["tur"] == "hizmet"]
         if hizmet:
@@ -82,7 +88,6 @@ def yukselt():
             b.execute("UPDATE atolye SET veri=? WHERE id=?", (yaz(a), x["id"]))
             b.execute("DELETE FROM pusula WHERE atolye_id=?", (x["id"],))
             b.executemany("INSERT INTO pusula (atolye_id, sira, veri) VALUES (?,?,?)", [(x["id"], i, yaz(p)) for i, p in enumerate(ps)])
-        b.execute("PRAGMA user_version=1")
 
 
 def hazirla():
@@ -489,23 +494,40 @@ def kullanim(b, ilk="", son="9999", atolye=""):
             if (a := json.loads(x["a"])) and (not atolye or okuyucu.sade(a["ad"]) == okuyucu.sade(atolye)) for k in json.loads(x["p"])["kalemler"] if k["miktar"]]
 
 
-def depo_oku(b):
+def son_ay(b):
+    return b.execute("SELECT MAX(ay) FROM donem").fetchone()[0]
+
+
+def depo_bilgi(b):
+    """UYAP listesinin tarihi ve düşümün başladığı ay."""
     s = b.execute("SELECT deger FROM ayar WHERE anahtar='depo'").fetchone()
-    bilgi = json.loads(s["deger"]) if s else {"tarih": "", "baslangic": f"{date.today():%Y-%m}"}
-    satirlar, olmayan = depo.hesapla([{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM depo ORDER BY sira, id")], kullanim(b, bilgi["baslangic"]))
-    return {**bilgi, "baslangicAdi": ay_adi(bilgi["baslangic"]), "satirlar": satirlar, "olmayan": olmayan,
+    return json.loads(s["deger"]) if s else {"tarih": "", "baslangic": son_ay(b) or f"{date.today():%Y-%m}"}
+
+
+def depo_bilgi_yaz(b, bilgi):
+    b.execute("INSERT INTO ayar VALUES ('depo',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(bilgi),))
+
+
+def depo_oku(b, ay=""):
+    """Deponun o aydaki hâli; ay verilmezse son ayınki. Başlangıçtan önceki ay istenirse başlangıç ayı gelir."""
+    bilgi = depo_bilgi(b)
+    ay = max(ay_al(ay) if ay else son_ay(b) or "", bilgi["baslangic"])
+    satirlar, olmayan = depo.aylik([{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM depo ORDER BY sira, id")], kullanim(b, bilgi["baslangic"], ay), bilgi["baslangic"], ay)
+    y, a = map(int, ay.split("-"))
+    return {**bilgi, "baslangicAdi": ay_adi(bilgi["baslangic"]), "ay": ay, "ayAdi": ay_adi(ay), "oncekiAdi": ay_adi(f"{y - (a == 1)}-{(a - 2) % 12 + 1:02}") if ay > bilgi["baslangic"] else "",
+            "satirlar": satirlar, "olmayan": olmayan,
             "atolyeler": list({okuyucu.sade(ad): ad for x in b.execute("SELECT veri FROM atolye ORDER BY donem_id, sira, id") if (ad := json.loads(x["veri"])["ad"])}.values())}
 
 
 def depo_ayar(b, v):
-    bilgi = {"tarih": depo_oku(b)["tarih"], **{k: v[k] for k in ("tarih",) if k in v}, "baslangic": ay_al(v.get("baslangic"))}
-    b.execute("INSERT INTO ayar VALUES ('depo',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(bilgi),))
+    depo_bilgi_yaz(b, {"tarih": v.get("tarih", depo_bilgi(b)["tarih"]), "baslangic": ay_al(v.get("baslangic"))})
     return 0
 
 
 def depo_satiri(v, eski=None):
     s = {"kod": metin(v.get("kod"), 60), "ad": metin(v.get("ad")), "birim": metin(v.get("birim"), 30) or "Adet", "miktar": sayi(v.get("miktar"), "Miktar"), "fiyat": para(v.get("fiyat"), "Birim fiyatı"),
-         "hareketler": (eski or {}).get("hareketler", []), "el": (eski or {}).get("el", bool(v.get("el")))}
+         "hareketler": (eski or {}).get("hareketler", []), "el": (eski or {}).get("el", bool(v.get("el"))),
+         "ay": (eski or {}).get("ay", "") if eski else v.get("ay") and ay_al(v["ay"]) or ""}  # elle eklenen malzemenin depoya girdiği ay
     if not s["ad"]:
         raise Hata("Malzeme adı boş olamaz.")
     if depo.giren(s) < -1e-6:
@@ -517,6 +539,7 @@ def depo_kaydet(b, v):
     if v.get("id"):
         b.execute("UPDATE depo SET veri=? WHERE id=?", (yaz(depo_satiri(v, json.loads(tek(b, "depo", v["id"])["veri"]))), v["id"]))
         return v["id"]
+    depo_bilgi_yaz(b, depo_bilgi(b))  # başlangıç ayı ilk malzemeyle sabitlenir, yeni ay açılınca kaymaz
     sira = b.execute("SELECT COALESCE(MAX(sira),0)+1 FROM depo").fetchone()[0]
     return b.execute("INSERT INTO depo (sira, veri) VALUES (?,?)", (sira, yaz(depo_satiri({**v, "el": True})))).lastrowid
 
@@ -685,10 +708,10 @@ class Istek(BaseHTTPRequestHandler):
             return self.indir(disaaktar.atolye_excel(a, d["ay"]), f"{ad} {d['ad']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if u.path in ("/api/depo", "/api/depodisa", "/api/dokum", "/api/dokumdisa"):
             with closing(baglan()) as b:
-                d = depo_oku(b) if "depo" in u.path else dokum_oku(b, s)
+                d = depo_oku(b, s.get("ay", "")) if "depo" in u.path else dokum_oku(b, s)
             if not u.path.endswith("disa"):
                 return self.yanit(d)
-            govde, ad = (disaaktar.depo_excel(d), f"Depo {date.today():%d.%m.%Y}") if "depo" in u.path else (disaaktar.dokum_excel(d), f"Malzeme dökümü {d['aralik']}")
+            govde, ad = (disaaktar.depo_excel(d), f"Depo {d['ayAdi']}") if "depo" in u.path else (disaaktar.dokum_excel(d), f"Malzeme dökümü {d['aralik']}")
             return self.indir(govde, ad + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if u.path == "/api/yedek":
             y = yedekle(f"elle-{an()}")

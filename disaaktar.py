@@ -99,11 +99,11 @@ def depo_excel(d):
     k = Workbook()
     s = k.active
     s.title = "Depo"
-    s["A1"] = "Depo listesi"
+    s["A1"] = f"Depo listesi - {d['ayAdi']}"
     s["A1"].font = Font(bold=True, size=14)
-    s["A2"] = f"{'UYAP listesinin tarihi ' + '.'.join(reversed(d['tarih'].split('-'))) + '. ' if d['tarih'] else ''}{d['baslangicAdi']} ve sonrasındaki pusulalarda kullanılanlar düşüldü."
-    ilk, son = tablo(s, ["Malzeme", "Taşınır Kodu", "Birim", "Listedeki Miktar", "Eklenen / Çıkarılan", "Kullanılan", "Kalan", "Birim Fiyatı", "Kalan Tutar", "Kullanan Atölyeler"],
-                     [[x["ad"], x["kod"], x["birim"], x["miktar"], x["giren"] - x["miktar"], x["kullanilan"], ("=D{r}+E{r}-F{r}",), x["fiyat"], ("=G{r}*H{r}",), ", ".join(f"{a}: {m:g}" for a, m in x["yerler"].items())] for x in d["satirlar"]],
+    s["A2"] = f"{'UYAP listesinin tarihi ' + '.'.join(reversed(d['tarih'].split('-'))) + '. ' if d['tarih'] else ''}{'Ay başındaki miktar ' + d['oncekiAdi'] + ' sonunda kalandır. ' if d['oncekiAdi'] else ''}{d['ayAdi']} pusulalarında kullanılanlar düşüldü."
+    ilk, son = tablo(s, ["Malzeme", "Taşınır Kodu", "Birim", "Ay Başında", "Eklenen / Çıkarılan", "Kullanılan", "Kalan", "Birim Fiyatı", "Kalan Tutar", "Kullanan Atölyeler"],
+                     [[x["ad"], x["kod"], x["birim"], x["acilis"], x["giren"] - x["acilis"], x["kullanilan"], ("=D{r}+E{r}-F{r}",), x["fiyat"], ("=G{r}*H{r}",), ", ".join(f"{a}: {m:g}" for a, m in x["yerler"].items())] for x in d["satirlar"] if not x["biten"]],
                      (8, 9), ((2, 26), (10, 50)))
     alt_toplam(s, ilk, son, (9,))
     if d["olmayan"]:
