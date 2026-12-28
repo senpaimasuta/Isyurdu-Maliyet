@@ -23,6 +23,7 @@ os.environ["MALIYET_VERI"] = GECICI.name
 
 import openpyxl
 
+import depo
 import guncelle
 import kurulum
 import okuyucu
@@ -105,7 +106,39 @@ def uyap_dosyasi(aciklama="1.250 ADET 90 GR DENEME ÇÖREĞİ", kod=71.0, miktar
         "B23": "Ürünün Adı", "G23": "Miktarı", "R23": "Ölçü", "X23": "Birim Satış  Fiyatı", "AF23": "Tutarı", "B24": "DENEME", "G24": miktar, "R24": "AD", "X24": 12.5, "AF24": "15,625.00", "X25": "NET  KÂR", "AF25": "1.00", **(ek or {})}})
 
 
+def depo_dosyasi(tutar="1.135,83", grup="1.235,83", genel="5.235,83", ad="YAĞ"):
+    """UYAP'ın depo sayım listesi düzeninde uydurma .ods; başlık ikinci sayfada yinelenir."""
+    bas = lambda r: {f"B{r}": "SIRA\nNO", f"D{r}": "TAŞINIR KODU", f"H{r}": "TAŞINIR ADI", f"L{r}": "ÖLÇÜ\nBİRİMİ", f"O{r}": "MİKTAR", f"P{r}": "FİYATI", f"S{r}": "TUTAR"}
+    satir = lambda r, no, kod, ad, birim, m, f, t: {f"B{r}": no, f"D{r}": kod, f"H{r}": ad, f"L{r}": birim, f"O{r}": m, f"P{r}": f, f"S{r}": t}
+    return ods_yap({"StyleSheet": {"E3": "28/12/2026 TARİHİ İTİBARİYLE DEPO SAYIM LİSTESİ", **bas(5), **satir(6, 1.0, "150-01-01", ad, "Adet", 1.0, "1.135,83", tutar), **satir(7, 2.0, "150-01-02-0\n01", " UN ", "Kilogram", 10.0, "10,00", "100,00"),
+        "B8": "DÜZEY TAŞINIR KODU   150-01   TOPLAMI", "S8": grup, "E10": "28/12/2026 TARİHİ İTİBARİYLE DEPO SAYIM LİSTESİ", **bas(11), **satir(12, 3.0, "150-02-01", "UN", "Kilogram", "4.000", "1,00", "4.000,00"),
+        "B13": "DÜZEY TAŞINIR KODU   150-02   TOPLAMI", "S13": "4.000,00", "B14": "GENEL TOPLAM ", "S14": genel, "C16": "Adı Soyadı"}})
+
+
 class Okuma(unittest.TestCase):
+    def test_depo(self):
+        oku = lambda **k: okuyucu.depo_oku(okuyucu.sayfalar(depo_dosyasi(**k)))
+        d = oku()
+        self.assertEqual((d["tarih"], d["tutar"], [(s["kod"], s["ad"], s["miktar"], s["fiyat"]) for s in d["satirlar"]]), ("2026-12-28", 5235.83, [("150-01-01", "YAĞ", 1, 1135.83), ("150-01-02-001", "UN", 10, 10), ("150-02-01", "UN", 4000, 1)]))
+        for ek, h in (({"tutar": "1.100,00"}, "tutarı vermiyor"), ({"grup": "1,00"}, "grup toplamı"), ({"genel": "99.999,00"}, "genel toplam"), ({"ad": " "}, "okunamadı")):
+            with self.assertRaisesRegex(okuyucu.OkumaHatasi, h):
+                oku(**ek)
+        with self.assertRaisesRegex(okuyucu.OkumaHatasi, "Depo sayfasını"):
+            okuyucu.oku(depo_dosyasi())
+
+    def test_depo_dusum(self):
+        s = lambda i, ad, m, f, birim="Adet", h=(): {"id": i, "kod": "", "ad": ad, "birim": birim, "miktar": m, "fiyat": f, "hareketler": [{"miktar": x} for x in h]}
+        k = lambda ad, m, f, at="A", birim="AD": {"ay": "2026-12", "atolye": at, "ad": ad, "birim": birim, "miktar": m, "fiyat": f}
+        kul = [k("yağ", 4, 12), k("YAĞ", 6, 10, "B"), k("ÇAY", 1, 5, birim="KG"), k("YOK", 2, 3), k("Yok", 1, 3, "B"), k("TUZ", 9, 1), k("TUZ", 0.1, 1), k("TUZ", 0.2, 1)]
+        l, yok = depo.hesapla([s(1, "YAĞ", 5, 10, h=(3, -1)), s(2, "YAĞ", 2, 20), s(3, "ÇAY", 5, 5, "Paket"), s(4, "TUZ", 5, 1)], kul)
+        self.assertEqual([(x["giren"], x["kullanilan"], x["kalan"]) for x in l], [(7, 8, -1), (2, 2, 0), (5, 1, 4), (5, 9.3, -4.3)])  # önce fiyatı tutan, sonra yakın fiyat, artan eksi
+        self.assertEqual((l[0]["yerler"], l[2]["birimFarki"], l[3]["birimFarki"]), ({"B": 6, "A": 2}, "KG", ""))
+        self.assertAlmostEqual(sum(x["kullanilan"] for x in l) + sum(x["miktar"] for x in yok), sum(x["miktar"] for x in kul))
+        self.assertEqual([(x["ad"], x["miktar"], x["tutar"], x["yerler"]) for x in yok], [("YOK", 3, 9, {"A": 2, "B": 1})])
+        d = depo.dokum(kul)
+        self.assertEqual([(a["ad"], a["tutar"], len(a["malzemeler"])) for a in d["atolyeler"]], [("A", 68.3, 4), ("B", 63, 2)])
+        self.assertAlmostEqual(sum(x["tutar"] for x in d["malzemeler"]), d["tutar"])
+
     def test_uyap(self):
         oku = lambda **k: okuyucu.uyap_oku(okuyucu.sayfalar(uyap_dosyasi(**k)))
         u = oku()
@@ -210,6 +243,9 @@ class Hesap(unittest.TestCase):
         let h=H.pusula(p,{tur:'mal',fiyatKdvli:true}); y(h.maliyet,53); y(h.kdvsiz,70); y(h.kar,17); y(h.yuvarlak,7.58); y(h.amortismanFarki,.06);
         y(H.pusula(p,{tur:'mal',fiyatKdvli:false}).kdvsiz,77);
         y(H.yukari(9.49),9.49); y(H.yukari(29.35),29.35); y(H.yukari(29.3501),29.36);
+        const q={...p,giderler:{...p.giderler,amortisman:h.amortismanYeni}}; y(h.amortismanYeni,1.06); let g=H.pusula(q,{tur:'mal'}); y(g.birim,7.58); y(g.amortismanFarki,0);
+        for(let i=1;i<4000;i++){ const r={kdv:1,kalemler:[{miktar:i/7,fiyat:3.33}],giderler:{amortisman:i%5/100},satislar:[{adet:1+i%977,fiyat:1}]},a={tur:'mal'},b=H.pusula(r,a); y(b.amortismanYeni*100,Math.round(b.amortismanYeni*100)); y(b.amortismanFarki*100,Math.round(b.amortismanFarki*100));
+          r.giderler.amortisman=b.amortismanYeni; const c=H.pusula(r,a); y(c.amortismanFarki,0); y(c.yuvarlak,b.yuvarlak); y(Math.round(c.birim*100)/100,b.yuvarlak); }
         const bos={...p,kalemler:[],giderler:{}}; const o=H.atolye({tur:'mal',fiyatKdvli:true,pusulalar:[p,bos]}).o; y(o.kar,17); e(o.eksik===1); y(o.eksikSatis,70);
         for(const [t,a] of [[100,[1,1,1]],[10008.09,[3,7,11,0.1]],[0.02,[1,1,1]]]) y(H.dagit(t,a).reduce((x,z)=>x+z,0),t);
         e.deepEqual(H.dagit(5,[0,0]),[0,0]); e.deepEqual(H.dagit(100,[1,0]),[100,0]);
@@ -361,6 +397,49 @@ class Sunucu(unittest.TestCase):
         self.iste("/api/personel", {"liste": []})
         self.assertEqual(durum()["personel"], [])
         self.iste("/api/sil", {"tur": "donem", "id": d})
+
+    def test_depo(self):
+        d = self.iste("/api/donem", {"ay": "2026-11"})["id"]
+        e = self.iste("/api/donem", {"ay": "2027-01"})["id"]
+        for ay, m in ((d, 1), (e, 3)):
+            a = self.iste("/api/atolye", {"donem_id": ay, "ad": "DEPOLU", "tur": "mal"})["id"]
+            p = self.iste("/api/pusula", {"atolye_id": a, "urun": "A", "kdv": 1, "giderler": {"amortisman": 5.196}, "kalemler": [{"ad": "UN", "miktar": m, "birim": "KG", "fiyat": 10.004}]})["id"]
+        q = self.iste(f"/api/donem?id={e}")["atolyeler"][0]["pusulalar"][0]
+        self.assertEqual((q["giderler"], q["kalemler"][0]["fiyat"]), ({"amortisman": 5.2}, 10))  # tutarlar kuruşa yuvarlanır
+        self.assertEqual({k: v for k, v in self.iste("/api/depobak", depo_dosyasi()).items()}, {"tarih": "2026-12-28", "kalem": 3, "tutar": 5235.83, "eski": 0, "elle": 0, "hareket": 0})
+        self.assertIn("Ay seçilmeli", self.iste("/api/depoal", depo_dosyasi())["hata"])
+        self.iste("/api/depoal?baslangic=2026-12", depo_dosyasi())
+        oku = lambda: self.iste("/api/depo")
+        un = lambda: oku()["satirlar"][1]
+        self.assertEqual((un()["kullanilan"], un()["kalan"], un()["birimFarki"]), (3, 7, ""))  # listeden önceki ay düşülmez
+        self.iste("/api/depoayar", {"baslangic": "2026-11"})
+        self.assertEqual((un()["kalan"], oku()["tarih"]), (6, "2026-12-28"))
+        self.iste("/api/depohareket", {"id": un()["id"], "miktar": 5, "tarih": "2027-01-02"})
+        self.assertEqual(un()["kalan"], 11)
+        self.assertIn("bu kadar", self.iste("/api/depohareket", {"id": un()["id"], "miktar": -16, "tarih": "2027-01-02"})["hata"])
+        self.assertEqual(self.iste("/api/depobak", depo_dosyasi())["hareket"], 1)
+        self.iste("/api/depohareket", {"id": un()["id"], "sil": 0})
+        self.assertEqual(un()["kalan"], 6)
+        y = self.iste("/api/depo", {"ad": "YENİ", "birim": "Paket", "miktar": 2, "fiyat": 1.5})["id"]
+        self.assertEqual((oku()["satirlar"][-1]["ad"], oku()["satirlar"][-1]["el"]), ("YENİ", True))
+        k = openpyxl.load_workbook(io.BytesIO(self.iste("/api/depodisa", ham=True)))
+        self.assertEqual([k["Depo"].cell(6, c).value for c in (1, 4, 6, 7)], ["UN", 10, 4, "=D6+E6-F6"])
+        self.iste("/api/sil", {"tur": "depo", "id": y})
+        self.assertEqual(len(oku()["satirlar"]), 3)
+        x = self.iste("/api/dokum?ilk=2026-11&son=2027-01&atolye=DEPOLU")
+        self.assertEqual((x["tutar"], x["atolyeler"][0]["malzemeler"][0]["miktar"], x["aralik"]), (40, 4, "Kasım 2026 - Ocak 2027"))
+        k = openpyxl.load_workbook(io.BytesIO(self.iste("/api/dokumdisa?ilk=2027-01&son=2027-01&atolye=", ham=True)))
+        self.assertEqual((k.sheetnames, k["Atölye özeti"]["C4"].value), (["Atölye özeti", "Atölye dökümü", "Malzeme toplamı"], 30))
+        self.iste("/api/sil", {"tur": "pusula", "id": p})
+        self.assertEqual(un()["kalan"], 9)  # silinen ürünün malzemesi depoya döner
+        self.iste("/api/ayar", {"mudurUnvan": "İşyurdu Müdür V."})
+        self.assertEqual(self.iste("/api/durum")["ayar"]["mudurUnvan"], "İşyurdu Müdür V.")
+        self.assertIn("listeden", self.iste("/api/ayar", {"mudurUnvan": "x"})["hata"])
+        b = sqlite3.connect(":memory:")  # deposu olmayan eski yedekten dönülebilir
+        b.executescript(sunucu.SEMA + "DROP TABLE depo; PRAGMA user_version=1;")
+        self.iste("/api/yedektendon", b.serialize())
+        b.close()
+        self.assertEqual(oku()["satirlar"], [])
 
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []

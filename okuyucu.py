@@ -559,6 +559,66 @@ def uyap_oku(kitap):
             "fiyat": fiyat, "kalemler": kalemler, "malzeme": round(toplam, 2), "gider": round(gider, 2)}
 
 
+def tl_sayi(v):
+    """UYAP depo listesi: "1.135,83" ve "4.000" (dört bin) Türkçe yazılıdır."""
+    s = str(v or "").strip()
+    return float(s.replace(".", "")) if isinstance(v, str) and re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", s) else sayi(v)
+
+
+def depo_mu(kitap):
+    return any(s.bul(lambda t: t.endswith("depo sayim listesi")) and s.bul(lambda t: t == "tasinir kodu") for s in kitap)
+
+
+def depo_oku(kitap):
+    """UYAP'ın depo sayım listesi: {tarih, satirlar, tutar}. Her satırın tutarı, grup toplamları ve genel toplam dosyadakiyle karşılaştırılır."""
+    satirlar, grup, dosya_toplam, sut = [], 0, None, None
+    s = next(s for s in kitap if s.bul(lambda t: t.endswith("depo sayim listesi")))
+    tarih = gun(re.match(r"\S+", s.h[s.bul(lambda t: t.endswith("depo sayim listesi"))].strip())[0])
+    hucreler = {}
+    for (r, c), v in sorted(s.h.items()):
+        if v not in (None, "") and str(v).strip():
+            hucreler.setdefault(r, []).append((c, v))
+    for r, h in hucreler.items():
+        ad = {sade(v): c for c, v in h if isinstance(v, str)}
+        if "tasinir kodu" in ad:  # başlık her sayfada yinelenir
+            try:
+                sut = [ad[x] for x in ("tasinir kodu", "tasinir adi", "olcu birimi", "miktar", "fiyati", "tutar")]
+            except KeyError:
+                raise OkumaHatasi("Depo listesindeki tablo başlıkları tanınmadı.")
+            continue
+        if not sut:
+            continue
+        toplam = next((sade(v) for _, v in h if isinstance(v, str) and re.match(r"(duzey tasinir kodu .*toplami|genel toplam)$", sade(v))), None)
+        if toplam:
+            t = tl_sayi(h[-1][1])
+            if t is None:
+                raise OkumaHatasi(f"Depo listesinin {r}. satırındaki toplam okunamadı.")
+            if toplam == "genel toplam":
+                dosya_toplam = t
+            elif abs(grup - t) > 0.05:
+                raise OkumaHatasi(f"Depo listesinin {r}. satırındaki grup toplamı ({t:.2f}) satırların toplamını ({grup:.2f}) tutmuyor.")
+            else:
+                grup = 0
+            continue
+        deger = [next((v for c, v in h if bas <= c < son), None) for bas, son in zip(sut, [*sut[1:], sut[-1] + 5])]
+        kod = re.sub(r"\s", "", str(deger[0] or ""))
+        if not re.fullmatch(r"\d{3}(-\d+)+", kod):
+            continue
+        m, f, t = map(tl_sayi, deger[3:])
+        if not yazi(deger[1]) or m is None or f is None or t is None:
+            raise OkumaHatasi(f"Depo listesinin {r}. satırı okunamadı: “{yazi(deger[1]) or kod}”.")
+        if abs(m * f - t) > 0.02 + m * 0.0051:
+            raise OkumaHatasi(f"Depo listesinin {r}. satırında miktar ile fiyatın çarpımı tutarı vermiyor: “{yazi(deger[1])}”.")
+        satirlar.append({"kod": kod, "ad": yazi(deger[1]), "birim": yazi(deger[2]), "miktar": m, "fiyat": f})
+        grup += t
+    toplam = round(sum(x["miktar"] * x["fiyat"] for x in satirlar), 2)
+    if not satirlar or dosya_toplam is None:
+        raise OkumaHatasi("Depo listesinde malzeme ya da genel toplam bulunamadı.")
+    if grup > 0.05 or abs(toplam - dosya_toplam) > 0.05 + sum(x["miktar"] for x in satirlar) * 0.0051:
+        raise OkumaHatasi(f"Malzemelerin toplamı ({toplam:.2f}) dosyadaki genel toplamı ({dosya_toplam:.2f}) tutmuyor.")
+    return {"tarih": tarih, "satirlar": satirlar, "tutar": dosya_toplam}
+
+
 def kelimeler(ad):
     return {k for k in re.findall(r"[^\W\d_]+", sade(ad)) if k not in BIRIMLER and k not in ("gram", "kilo", "tane")}
 
@@ -583,6 +643,8 @@ def oku(veri):
         raise OkumaHatasi("Bu, tek atölyenin dökümü. O atölyenin sayfasındaki “Excel'den al” düğmesiyle alın.")
     if uyap_mi(kitap):
         raise OkumaHatasi("Bu, UYAP'tan inen tek ürünlük dosya. Ürünün atölyesini açıp “Excel'den ürün ekle” düğmesiyle alın.")
+    if depo_mu(kitap):
+        raise OkumaHatasi("Bu, depo listesi. Soldaki menüden Depo sayfasını açıp “UYAP listesini al” düğmesiyle alın.")
     atolyeler = {}
     for s in kitap:
         p = pusula_oku(s)

@@ -1,11 +1,13 @@
 {
- "surum": "2.0",
- "boyut": 10165224,
- "sha256": "9c8a0ca89e832dec8f2946613fd8082430c20a8ff624e255ac2c24819cea9f36",
+ "surum": "2.1",
+ "boyut": 10184171,
+ "sha256": "2666d0c045e750abffe9d720497da98288115abd859715b92d70910f1e9207f4",
  "yenilikler": [
-  "Ürün çizelgesinde kutucukla ürün seçilir; seçilenler topluca silinir ya da pusulaları yazdırılır.",
-  "Personel sayfası eklendi. İmza bölümlerindeki adlar bu listeden seçilir, pusula yazdırma ekranında da değiştirilebilir.",
-  "Maliyet pusulasında Cilt yerine ayın numarası yazar; cilt, sıra no ve sipariş fişi no başlığın karşısına indi.",
-  "Pusuladaki BEYAN satırının üstüne miktar, birim, birim fiyatı ve tutar başlıkları geldi."
+  "Depo sayfası eklendi: UYAP depo listesi alınır, elle malzeme ve giriş çıkış yazılır, pusulalarda kullanılanlar kendiliğinden düşer.",
+  "Depo dökümü eklendi: seçilen aylarda hangi atölye hangi malzemeden ne kadar ve kaç liralık kullanmış; yazdırılır, Excel'e aktarılır.",
+  "Amortisman ve bütün tutarlar kuruşa yuvarlanır; önerilen tutar neyse o eklenir.",
+  "“Satışın yüzde kaçı maliyet?” grafiği tek ürünlü hizmet atölyelerinde de görünür.",
+  "Pusuladaki müdür unvanı “İşyurdu Müdürü” ya da “İşyurdu Müdür V.” olarak seçilir.",
+  "Program tam ekran yerine, ekranı kaplayan normal pencerede açılır."
  ]
 }

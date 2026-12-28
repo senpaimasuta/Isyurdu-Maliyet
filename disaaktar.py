@@ -74,6 +74,58 @@ def atolye_excel(a, ay):
     return kaydet(k)
 
 
+def tablo(s, bas, satirlar, para, genislik=()):
+    """Başlıklı düz tablo; satırlardaki yazılar formül sanılmaz, "=" ile başlayan formüller (tuple) ayrı verilir."""
+    r = s.max_row + 2 if s["A1"].value else 1
+    basliklar(s, r, bas)
+    for i, satir in enumerate(satirlar, r + 1):
+        for c, v in enumerate(satir, 1):
+            h = s.cell(i, c, v[0].format(r=i) if isinstance(v, tuple) else metin(v) if isinstance(v, str) else v)
+            h.number_format = PARA if c in para else "#,##0.###" if isinstance(v, (int, float, tuple)) else "General"
+    for c, g in genislik:
+        s.column_dimensions[harf(c)].width = g
+    return r + 1, r + len(satirlar)
+
+
+def alt_toplam(s, ilk, son, sutunlar):
+    s.cell(son + 1, 1, "TOPLAM")
+    for c in sutunlar:
+        s.cell(son + 1, c, f"=SUM({harf(c)}{ilk}:{harf(c)}{max(son, ilk)})").number_format = PARA
+    for h in s[son + 1]:
+        h.font = Font(bold=True)
+
+
+def depo_excel(d):
+    k = Workbook()
+    s = k.active
+    s.title = "Depo"
+    s["A1"] = "Depo listesi"
+    s["A1"].font = Font(bold=True, size=14)
+    s["A2"] = f"{'UYAP listesinin tarihi ' + '.'.join(reversed(d['tarih'].split('-'))) + '. ' if d['tarih'] else ''}{d['baslangicAdi']} ve sonrasındaki pusulalarda kullanılanlar düşüldü."
+    ilk, son = tablo(s, ["Malzeme", "Taşınır Kodu", "Birim", "Listedeki Miktar", "Eklenen / Çıkarılan", "Kullanılan", "Kalan", "Birim Fiyatı", "Kalan Tutar", "Kullanan Atölyeler"],
+                     [[x["ad"], x["kod"], x["birim"], x["miktar"], x["giren"] - x["miktar"], x["kullanilan"], ("=D{r}+E{r}-F{r}",), x["fiyat"], ("=G{r}*H{r}",), ", ".join(f"{a}: {m:g}" for a, m in x["yerler"].items())] for x in d["satirlar"]],
+                     (8, 9), ((2, 26), (10, 50)))
+    alt_toplam(s, ilk, son, (9,))
+    if d["olmayan"]:
+        tablo(k.create_sheet("Depoda bulunmayan"), ["Malzeme", "Birim", "Kullanılan", "Tutar", "Kullanan Atölyeler"],
+              [[x["ad"], x["birim"], x["miktar"], x["tutar"], ", ".join(x["yerler"])] for x in d["olmayan"]], (4,), ((5, 50),))
+    return kaydet(k)
+
+
+def dokum_excel(d):
+    k = Workbook()
+    s = k.active
+    s.title = "Atölye özeti"
+    s["A1"] = f"Atölyelerin malzeme kullanımı - {d['aralik']}"
+    s["A1"].font = Font(bold=True, size=14)
+    alt_toplam(s, *tablo(s, ["Atölye", "Malzeme Çeşidi", "Tutar"], [[a["ad"], len(a["malzemeler"]), a["tutar"]] for a in d["atolyeler"]], (3,)), (3,))
+    s = k.create_sheet("Atölye dökümü")
+    alt_toplam(s, *tablo(s, ["Atölye", "Malzeme", "Miktar", "Birim", "Ortalama Fiyat", "Tutar"], [[a["ad"], x["ad"], x["miktar"], x["birim"], x["tutar"] / x["miktar"], x["tutar"]] for a in d["atolyeler"] for x in a["malzemeler"]], (5, 6), ((2, 42),)), (6,))
+    s = k.create_sheet("Malzeme toplamı")
+    alt_toplam(s, *tablo(s, ["Malzeme", "Miktar", "Birim", "Ortalama Fiyat", "Tutar", "Kullanan Atölyeler"], [[x["ad"], x["miktar"], x["birim"], x["tutar"] / x["miktar"], x["tutar"], ", ".join(f"{a}: {m:g}" for a, m in x["yerler"].items())] for x in d["malzemeler"]], (4, 5), ((6, 60),)), (5,))
+    return kaydet(k)
+
+
 def excel(d):
     k = Workbook()
     oz, adlar = k.active, {"Çizelge", "Malzemeler"}

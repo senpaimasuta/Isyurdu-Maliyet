@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
+import depo
 import disaaktar
 import guncelle
 import okuyucu
@@ -35,7 +36,9 @@ CREATE TABLE IF NOT EXISTS atolye (id INTEGER PRIMARY KEY AUTOINCREMENT, donem_i
 CREATE TABLE IF NOT EXISTS pusula (id INTEGER PRIMARY KEY AUTOINCREMENT, atolye_id INTEGER NOT NULL REFERENCES atolye(id) ON DELETE CASCADE,
   sira INTEGER NOT NULL DEFAULT 0, veri TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ayar (anahtar TEXT PRIMARY KEY, deger TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS depo (id INTEGER PRIMARY KEY AUTOINCREMENT, sira INTEGER NOT NULL DEFAULT 0, veri TEXT NOT NULL);
 """
+UNVANLAR = ("İşyurdu Müdürü", "İşyurdu Müdür V.")
 KILIT = threading.RLock()
 
 
@@ -62,8 +65,9 @@ def an():
 
 
 def yukselt():
-    """Eski kayıtlardaki hizmet atölyelerini bir kez ürün düzenine çevirir; önce yedek alır."""
+    """Eksik tabloları açar. Eski kayıtlardaki hizmet atölyelerini bir kez ürün düzenine çevirir; önce yedek alır."""
     with closing(baglan()) as b, b:
+        b.executescript(SEMA)
         if b.execute("PRAGMA user_version").fetchone()[0] >= 1:
             return
         hizmet = [(x, v) for x in b.execute("SELECT * FROM atolye ORDER BY donem_id, sira, id").fetchall() if (v := json.loads(x["veri"]))["tur"] == "hizmet"]
@@ -83,8 +87,6 @@ def yukselt():
 
 def hazirla():
     YEDEKLER.mkdir(parents=True, exist_ok=True)
-    with closing(baglan()) as b, b:
-        b.executescript(SEMA)
     yukselt()
     if not (YEDEKLER / f"gunluk-{date.today()}.db").exists():
         yedekle(f"gunluk-{date.today()}")
@@ -110,17 +112,22 @@ def sayi(v, etiket, eksi=False):
     return x
 
 
+def para(v, etiket):
+    """Türk lirası her yerde kuruşa yuvarlanır."""
+    return round(sayi(v, etiket) + 1e-9, 2)
+
+
 def giderleri_al(v):
-    return {k: x for k in GIDERLER if (x := sayi((v or {}).get(k), "Gider tutarı"))}
+    return {k: x for k in GIDERLER if (x := para((v or {}).get(k), "Gider tutarı"))}
 
 
 def pusula_al(v):
     p = {"urun": metin(v.get("urun")), "birim": metin(v.get("birim"), 30) or "Adet", "siparis": metin(v.get("siparis"), 30),
          "no": int(sayi(v.get("no"), "Sıra no")), "sayfa": metin(v.get("sayfa")), "kdv": sayi(v.get("kdv"), "KDV oranı"),
-         "kalemler": [{"ad": metin(k.get("ad")), "miktar": sayi(k.get("miktar"), "Miktar"), "birim": metin(k.get("birim"), 20), "fiyat": sayi(k.get("fiyat"), "Birim fiyatı")}
+         "kalemler": [{"ad": metin(k.get("ad")), "miktar": sayi(k.get("miktar"), "Miktar"), "birim": metin(k.get("birim"), 20), "fiyat": para(k.get("fiyat"), "Birim fiyatı")}
                       for k in v.get("kalemler") or []],
          "giderler": giderleri_al(v.get("giderler")), "kodlar": {metin(k, 20): metin(d, 40) for k, d in (v.get("kodlar") or {}).items()},
-         "satislar": [{"ad": metin(s.get("ad")), "adet": sayi(s.get("adet"), "Adet"), "fiyat": sayi(s.get("fiyat"), "Satış fiyatı")} for s in v.get("satislar") or []]}
+         "satislar": [{"ad": metin(s.get("ad")), "adet": sayi(s.get("adet"), "Adet"), "fiyat": para(s.get("fiyat"), "Satış fiyatı")} for s in v.get("satislar") or []]}
     p["recete"] = [x for r in v.get("recete") or [] if (x := {"ad": metin(r.get("ad")), "birim": metin(r.get("birim"), 20), "basi": sayi(r.get("basi"), "Reçete miktarı"), "paket": sayi(r.get("paket"), "Paket miktarı")})["ad"]]
     p["kalemler"] = [k for k in p["kalemler"] if k["ad"] or k["miktar"] or k["fiyat"]]
     if not p["urun"]:
@@ -158,7 +165,7 @@ def ay_adi(ay):
 def ilk_personel(b, ayar):
     """Personel listesi henüz yazılmadıysa kayıtlardaki imza sahipleriyle başlar."""
     liste, gorulen = [], set()
-    for ad, gorev in [(ayar.get("mudur"), "İşyurdu Müdürü"), (ayar.get("tasinir"), "Taşınır Kayıt Yetkilisi"),
+    for ad, gorev in [(ayar.get("mudur"), ayar.get("mudurUnvan") or UNVANLAR[0]), (ayar.get("tasinir"), "Taşınır Kayıt Yetkilisi"),
                       *((json.loads(x["veri"])["sef"], "Atölye Şefi") for x in b.execute("SELECT a.veri FROM atolye a JOIN donem d ON d.id=a.donem_id ORDER BY d.ay DESC, a.sira, a.id"))]:
         if ad and okuyucu.sade(ad) not in gorulen:
             gorulen.add(okuyucu.sade(ad))
@@ -184,15 +191,16 @@ def durum():
     with closing(baglan()) as b:
         ayar = {r["anahtar"]: r["deger"] for r in b.execute("SELECT * FROM ayar")}
         kisiler = ayar.pop("personel", None)
+        ayar.pop("depo", None)
         return {"surum": SURUM, "personel": json.loads(kisiler) if kisiler else ilk_personel(b, ayar), "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
-                "ayar": ayar}
+                "ayar": ayar, "depo": [{k: v[k] for k in ("ad", "birim", "fiyat")} for x in b.execute("SELECT veri FROM depo ORDER BY sira, id") if (v := json.loads(x["veri"]))]}
 
 
 def donem_oku(b, kid):
     d = {**dict(tek(b, "donem", kid)), "atolyeler": []}
     d["ad"] = ay_adi(d["ay"])
     for a in b.execute("SELECT * FROM atolye WHERE donem_id=? ORDER BY sira, id", (d["id"],)).fetchall():
-        p = [{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (a["id"],))]
+        p = [{**(v := json.loads(x["veri"])), "giderler": giderleri_al(v["giderler"]), "id": x["id"]} for x in b.execute("SELECT * FROM pusula WHERE atolye_id=? ORDER BY sira, id", (a["id"],))]
         d["atolyeler"].append({**json.loads(a["veri"]), "id": a["id"], "pusulalar": p})
     return d
 
@@ -291,13 +299,15 @@ def dagitim_kaydet(b, v):
 
 
 def ayar_kaydet(b, v):
-    for k in {"mudur", "tasinir"} & v.keys():
+    if v.get("mudurUnvan", UNVANLAR[0]) not in UNVANLAR:
+        raise Hata("Müdür unvanı listeden seçilmeli.")
+    for k in {"mudur", "mudurUnvan", "tasinir"} & v.keys():
         b.execute("INSERT INTO ayar VALUES (?,?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (k, metin(v.get(k))))
     return 0
 
 
 def sil(b, v):
-    if v.get("tur") not in ("donem", "atolye", "pusula"):
+    if v.get("tur") not in ("donem", "atolye", "pusula", "depo"):
         raise Hata("Silinecek kayıt belli değil.")
     idler = [tek(b, v["tur"], i)["id"] for i in v.get("idler") or [v.get("id")]]  # biri bile yoksa hiçbiri silinmez
     yedekle(f"silme-oncesi-{an()}")
@@ -464,6 +474,111 @@ def urun_al(b, v):
     return a["id"]
 
 
+# ---------- depo ----------
+
+def ay_al(v):
+    if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", v or ""):
+        raise Hata("Ay seçilmeli.")
+    return v
+
+
+def kullanim(b, ilk="", son="9999", atolye=""):
+    """Pusulalarda kullanılan malzemeler, eskiden yeniye."""
+    return [{"ay": x["ay"], "atolye": a["ad"], "ad": k["ad"], "birim": k["birim"], "miktar": k["miktar"], "fiyat": k["fiyat"]}
+            for x in b.execute("SELECT d.ay, a.veri AS a, p.veri AS p FROM pusula p JOIN atolye a ON a.id=p.atolye_id JOIN donem d ON d.id=a.donem_id WHERE d.ay BETWEEN ? AND ? ORDER BY d.ay, a.sira, a.id, p.sira, p.id", (ilk, son))
+            if (a := json.loads(x["a"])) and (not atolye or okuyucu.sade(a["ad"]) == okuyucu.sade(atolye)) for k in json.loads(x["p"])["kalemler"] if k["miktar"]]
+
+
+def depo_oku(b):
+    s = b.execute("SELECT deger FROM ayar WHERE anahtar='depo'").fetchone()
+    bilgi = json.loads(s["deger"]) if s else {"tarih": "", "baslangic": f"{date.today():%Y-%m}"}
+    satirlar, olmayan = depo.hesapla([{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM depo ORDER BY sira, id")], kullanim(b, bilgi["baslangic"]))
+    return {**bilgi, "baslangicAdi": ay_adi(bilgi["baslangic"]), "satirlar": satirlar, "olmayan": olmayan,
+            "atolyeler": list({okuyucu.sade(ad): ad for x in b.execute("SELECT veri FROM atolye ORDER BY donem_id, sira, id") if (ad := json.loads(x["veri"])["ad"])}.values())}
+
+
+def depo_ayar(b, v):
+    bilgi = {"tarih": depo_oku(b)["tarih"], **{k: v[k] for k in ("tarih",) if k in v}, "baslangic": ay_al(v.get("baslangic"))}
+    b.execute("INSERT INTO ayar VALUES ('depo',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(bilgi),))
+    return 0
+
+
+def depo_satiri(v, eski=None):
+    s = {"kod": metin(v.get("kod"), 60), "ad": metin(v.get("ad")), "birim": metin(v.get("birim"), 30) or "Adet", "miktar": sayi(v.get("miktar"), "Miktar"), "fiyat": para(v.get("fiyat"), "Birim fiyatı"),
+         "hareketler": (eski or {}).get("hareketler", []), "el": (eski or {}).get("el", bool(v.get("el")))}
+    if not s["ad"]:
+        raise Hata("Malzeme adı boş olamaz.")
+    if depo.giren(s) < -1e-6:
+        raise Hata("Bu miktarla, yazılmış çıkışlar depodakini aşıyor.")
+    return s
+
+
+def depo_kaydet(b, v):
+    if v.get("id"):
+        b.execute("UPDATE depo SET veri=? WHERE id=?", (yaz(depo_satiri(v, json.loads(tek(b, "depo", v["id"])["veri"]))), v["id"]))
+        return v["id"]
+    sira = b.execute("SELECT COALESCE(MAX(sira),0)+1 FROM depo").fetchone()[0]
+    return b.execute("INSERT INTO depo (sira, veri) VALUES (?,?)", (sira, yaz(depo_satiri({**v, "el": True})))).lastrowid
+
+
+def depo_hareket(b, v):
+    """Elle giriş (artı) ya da çıkış (eksi) yazar; "sil" verilirse o sıradaki hareketi geri alır."""
+    s = json.loads(tek(b, "depo", v.get("id"))["veri"])
+    if v.get("sil") is not None:
+        if not 0 <= int(v["sil"]) < len(s["hareketler"]):
+            raise Hata("Hareket bulunamadı.")
+        s["hareketler"].pop(int(v["sil"]))
+    else:
+        m = sayi(v.get("miktar"), "Miktar", eksi=True)
+        if not m:
+            raise Hata("Miktar yazılmalı.")
+        try:
+            t = date.fromisoformat(v.get("tarih") or "").isoformat()
+        except ValueError:
+            raise Hata("Geçerli bir tarih girin.")
+        s["hareketler"].append({"tarih": t, "miktar": m, "aciklama": metin(v.get("aciklama"))})
+    if depo.giren(s) < -1e-6:
+        raise Hata("Depoda bu kadar malzeme yok.")
+    b.execute("UPDATE depo SET veri=? WHERE id=?", (yaz(s), v["id"]))
+    return v["id"]
+
+
+def depo_dosyasi(govde):
+    try:
+        kitap = okuyucu.sayfalar(govde)
+        if not okuyucu.depo_mu(kitap):
+            raise Hata("Bu dosya UYAP'ın depo sayım listesi değil. Üzerinde “DEPO SAYIM LİSTESİ” yazan dosyayı seçin.")
+        return okuyucu.depo_oku(kitap)
+    except okuyucu.OkumaHatasi as e:
+        raise Hata(str(e))
+
+
+def depo_bak(govde):
+    d = depo_dosyasi(govde)
+    with closing(baglan()) as b:
+        eski = [json.loads(x["veri"]) for x in b.execute("SELECT veri FROM depo")]
+    return {"tarih": d["tarih"], "kalem": len(d["satirlar"]), "tutar": d["tutar"], "eski": len(eski), "elle": sum(s["el"] for s in eski), "hareket": sum(len(s["hareketler"]) for s in eski)}
+
+
+def depo_al(baslangic, govde):
+    """Listeyi yeni UYAP listesiyle değiştirir; elle eklenenler ve hareketler de yenilenir, önce yedek alınır."""
+    d = depo_dosyasi(govde)
+    yedekle(f"depo-oncesi-{an()}")
+    with closing(baglan()) as b, b:
+        depo_ayar(b, {"tarih": d["tarih"], "baslangic": baslangic})
+        b.execute("DELETE FROM depo")
+        b.executemany("INSERT INTO depo (sira, veri) VALUES (?,?)", [(i, yaz(depo_satiri(s))) for i, s in enumerate(d["satirlar"])])
+    return {"kalem": len(d["satirlar"])}
+
+
+def dokum_oku(b, s):
+    ilk, son = ay_al(s.get("ilk")), ay_al(s.get("son"))
+    if ilk > son:
+        raise Hata("Başlangıç ayı bitiş ayından sonra olamaz.")
+    aralik = ay_adi(ilk) if ilk == son else f"{ay_adi(ilk)} - {ay_adi(son)}"
+    return {**depo.dokum(kullanim(b, ilk, son, s.get("atolye", ""))), "ilk": ilk, "son": son, "atolye": s.get("atolye", ""), "aralik": aralik}
+
+
 def yedekten_don(govde):
     gecici = VERI / "gelen-yedek.db"
     gecici.write_bytes(govde)
@@ -483,7 +598,8 @@ def yedekten_don(govde):
         gecici.unlink(missing_ok=True)
 
 
-KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "personel": personel_kaydet, "sil": sil}
+KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "personel": personel_kaydet, "sil": sil,
+          "depo": depo_kaydet, "depohareket": depo_hareket, "depoayar": depo_ayar}
 SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"),
          "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
 
@@ -567,6 +683,13 @@ class Istek(BaseHTTPRequestHandler):
             a = next(a for a in d["atolyeler"] if a["id"] == x["id"])
             ad = re.sub(r'[\\/:*?"<>|]', " ", a["ad"].replace(" ATÖLYESİ", "")).strip()
             return self.indir(disaaktar.atolye_excel(a, d["ay"]), f"{ad} {d['ad']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        if u.path in ("/api/depo", "/api/depodisa", "/api/dokum", "/api/dokumdisa"):
+            with closing(baglan()) as b:
+                d = depo_oku(b) if "depo" in u.path else dokum_oku(b, s)
+            if not u.path.endswith("disa"):
+                return self.yanit(d)
+            govde, ad = (disaaktar.depo_excel(d), f"Depo {date.today():%d.%m.%Y}") if "depo" in u.path else (disaaktar.dokum_excel(d), f"Malzeme dökümü {d['aralik']}")
+            return self.indir(govde, ad + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if u.path == "/api/yedek":
             y = yedekle(f"elle-{an()}")
             return self.indir(y.read_bytes(), f"İşyurdu Maliyet Yedek {datetime.now():%Y-%m-%d %H%M}.db", "application/octet-stream")
@@ -604,6 +727,10 @@ class Istek(BaseHTTPRequestHandler):
             return self.yanit(atolye_al_excel(kid, self.govde))
         if yol == "/api/urunbak":
             return self.yanit(urun_bak(kid, s.get("ad", ""), self.govde))
+        if yol == "/api/depobak":
+            return self.yanit(depo_bak(self.govde))
+        if yol == "/api/depoal":
+            return self.yanit(depo_al(s.get("baslangic"), self.govde))
         if yol == "/api/pencere":
             return self.yanit({"oldu": pencere.islem(s.get("is"))})
         if yol == "/api/yedektendon":

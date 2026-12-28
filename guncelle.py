@@ -19,6 +19,13 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.1", "tarih": "28.12.2026", "notlar": [
+        "Depo sayfası eklendi: UYAP depo listesi alınır, elle malzeme ve giriş çıkış yazılır, pusulalarda kullanılanlar kendiliğinden düşer.",
+        "Depo dökümü eklendi: seçilen aylarda hangi atölye hangi malzemeden ne kadar ve kaç liralık kullanmış; yazdırılır, Excel'e aktarılır.",
+        "Amortisman ve bütün tutarlar kuruşa yuvarlanır; önerilen tutar neyse o eklenir.",
+        "“Satışın yüzde kaçı maliyet?” grafiği tek ürünlü hizmet atölyelerinde de görünür.",
+        "Pusuladaki müdür unvanı “İşyurdu Müdürü” ya da “İşyurdu Müdür V.” olarak seçilir.",
+        "Program tam ekran yerine, ekranı kaplayan normal pencerede açılır."]},
     {"surum": "2.0", "tarih": "28.12.2026", "notlar": [
         "Ürün çizelgesinde kutucukla ürün seçilir; seçilenler topluca silinir ya da pusulaları yazdırılır.",
         "Personel sayfası eklendi. İmza bölümlerindeki adlar bu listeden seçilir, pusula yazdırma ekranında da değiştirilebilir.",

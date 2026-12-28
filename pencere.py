@@ -1,4 +1,4 @@
-"""Program penceresi: bulma, tam ekran, küçültme, kapatma. Pencere, tarayıcının uygulama kipindeki penceresidir."""
+"""Program penceresi: bulma, ekranı kaplama, küçültme, kapatma. Pencere, tarayıcının uygulama kipindeki penceresidir."""
 import ctypes
 import time
 from ctypes import wintypes
@@ -44,30 +44,21 @@ def f11(p):
     u.PostMessageW(ctypes.c_void_p(p), 0x101, F11, ctypes.c_ssize_t(0xC0570001 - (1 << 32)))
 
 
-def tam_ekran_ac(eski, bekle=40):
-    """Yeni açılan pencereyi tam ekran yapar. F11 aç/kapa çalıştığı için her denemeden önce durum ölçülür."""
+def kapla(eski, bekle=40):
+    """Yeni açılan pencereyi ekranı kaplayacak biçimde büyütür; başlık ve görev çubuğu görünür kalır."""
     u, son = ctypes.windll.user32, time.time() + bekle
-    while time.time() < son:
-        yeni = pencereler() - eski
-        if yeni:
-            break
+    while not (yeni := pencereler() - eski):
+        if time.time() > son:
+            return False
         time.sleep(0.1)
-    else:
-        return False
-    p = yeni.pop()
-    time.sleep(0.5)  # sayfa çizilsin
-    for _ in range(3):
-        if u.IsIconic(ctypes.c_void_p(p)) or not u.IsWindow(ctypes.c_void_p(p)):
+    p, son = ctypes.c_void_p(yeni.pop()), time.time() + 2
+    while time.time() < son:  # tarayıcı açılırken eski boyutuna dönebiliyor
+        if u.IsIconic(p) or not u.IsWindow(p):
             return False  # kullanıcı küçülttü ya da kapattı
-        if tam_mi(p):
-            return True
-        f11(p)
-        for _ in range(20):
-            time.sleep(0.1)
-            if tam_mi(p):
-                return True
-    u.ShowWindow(ctypes.c_void_p(p), 3)  # olmadıysa en azından ekranı kaplasın
-    return False
+        if not u.IsZoomed(p):
+            u.ShowWindow(p, 3)
+        time.sleep(0.2)
+    return bool(u.IsZoomed(p))
 
 
 def islem(ad):

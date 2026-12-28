@@ -28,7 +28,7 @@ def pencere_ac(adres):
             if kok and yol.exists():
                 eski = pencere.pencereler()
                 subprocess.Popen([str(yol), f"--app={adres}", "--start-maximized"], cwd=os.environ.get("SystemRoot"))  # tarayıcı program klasörünü kilitlemesin
-                return pencere.tam_ekran_ac(eski)
+                return pencere.kapla(eski)
     webbrowser.open(adres)
 
 
