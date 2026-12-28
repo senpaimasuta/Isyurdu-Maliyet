@@ -43,7 +43,7 @@ const yenile = async id => { await yukle(id); ciz(); };
 
 // ---------- pencere ----------
 function pencere(baslik, govde, dugme, isle, tehlike) {
-  const p = $("#pencere");
+  const p = $("#pencere"); p.className = "";
   p.innerHTML = `<form><h2>${baslik}</h2>${govde}<div class="dugmeler"><button type="button" value="iptal">Vazgeç</button><button class="${tehlike ? "tehlike" : "birincil"}">${dugme}</button></div></form>`;
   p.querySelector("[value=iptal]").onclick = () => p.close();
   p.oncancel = null;
@@ -56,7 +56,7 @@ function pencere(baslik, govde, dugme, isle, tehlike) {
 }
 // Okunup kapatılana kadar ekranda kalan bilgi
 function uyar(baslik, govde) {
-  const p = $("#pencere");
+  const p = $("#pencere"); p.className = "";
   p.innerHTML = `<form method="dialog"><h2>${baslik}</h2>${govde}<div class="dugmeler"><button class="birincil">Tamam</button></div></form>`;
   p.oncancel = null; if (!p.open) p.showModal();
 }
@@ -142,7 +142,7 @@ function atolyeSayfa(id) {
   return [kac(kisaAd(a.ad)), `${ay.ad}${a.sef ? ", şef " + kac(a.sef) : ""}, fiyatlar KDV ${a.fiyatKdvli ? "dahil" : "hariç"}`, `
     <h2 class="sadece-cikti">${kac(a.ad)} maliyet çizelgesi, ${ay.ad}</h2>
     ${ozetKart(o)}${eksikUyari(o)}
-    <section class="kart"><div class="ust"><h2>Ürün çizelgesi</h2><div class="dugmeler ekran">${!mal && a.pusulalar.length ? `<button class="birincil" data-is="urun-ekle" data-id="${id}">Ürün ekle</button>` : ""}<button${mal || !a.pusulalar.length ? ' class="birincil"' : ""} data-is="pusula-ekle" data-id="${id}">${mal ? "Ürün" : "Pusula"} ekle</button><button data-is="atolye-al" data-id="${id}">Excel'den al</button><a class="dugme" href="/api/atolyedisa?id=${id}">Excel'e dök</a><button data-is="yazdir">Çizelgeyi yazdır</button><a class="dugme" href="#/ca/${id}">Pusulaları yazdır</a><button data-is="atolye-duzenle" data-id="${id}">Atölye bilgileri</button><button class="tehlike" data-is="atolye-sil" data-id="${id}">Sil</button></div></div>
+    <section class="kart"><div class="ust"><h2>Ürün çizelgesi</h2><div class="dugmeler ekran">${!mal && a.pusulalar.length ? `<button class="birincil" data-is="urun-ekle" data-id="${id}">Ürün ekle</button>` : ""}${mal ? `<button class="birincil" data-is="urun-al" data-id="${id}">Excel'den ürün ekle</button>` : `<button${a.pusulalar.length ? "" : ' class="birincil"'} data-is="pusula-ekle" data-id="${id}">Pusula ekle</button>`}<button data-is="atolye-al" data-id="${id}">Excel'den al</button><a class="dugme" href="/api/atolyedisa?id=${id}">Excel'e dök</a><button data-is="yazdir">Çizelgeyi yazdır</button><a class="dugme" href="#/ca/${id}">Pusulaları yazdır</a><button data-is="atolye-duzenle" data-id="${id}">Atölye bilgileri</button><button class="tehlike" data-is="atolye-sil" data-id="${id}">Sil</button></div></div>
     <div class="kaydir"><table><thead><tr><th>Ürün</th><th class="r">Miktar</th><th class="r">Malzeme</th><th class="r">Ücret ve SGK</th><th class="r">Diğer giderler</th><th class="r">Toplam maliyet</th><th class="r">Birim maliyet</th><th class="r">Satış fiyatı</th><th class="r">KDV'siz satış</th><th class="r">Kâr / zarar</th><th class="r">Oran</th></tr></thead><tbody>
     ${goster.map(x => x.html).join("") || `<tr><td colspan="11" class="soluk">Bu ay kayıt yok.</td></tr>`}
     </tbody><tfoot><tr><td>Toplam</td><td></td><td class="r">${tl(o.malzeme)}</td><td class="r">${tl(o.isci)}</td><td class="r">${tl(o.maliyet - o.malzeme - o.isci)}</td><td class="r">${tl(o.maliyet)}</td><td></td><td></td><td class="r">${tl(o.kdvsiz)}</td><td class="r ${renk(o.kar)}">${tl(o.kar)}</td><td class="r">${yuzde(o.oran)}</td></tr></tfoot></table></div>
@@ -240,6 +240,7 @@ function ayarSayfa() {
     ${ay ? `<section class="kart"><div class="ust" style="margin:0"><div><h2>${ay.ad} ayını sil</h2><p class="soluk">Ayın bütün atölyeleri ve pusulaları silinir.</p></div><button class="tehlike" data-is="ay-sil">Ayı sil</button></div></section>` : ""}
     <section class="kart"><div class="ust" style="margin:0"><div><h2>Güncelleme</h2><p class="soluk">Bu programın sürümü ${genel.surum}. Yeni sürüm internetten iner, kayıtlarınız yerinde kalır.</p></div><button data-is="surum-bak">Güncellemeleri denetle</button></div></section>`];
 }
+const notSayfa = () => ["Güncelleme notları", `Kullandığınız sürüm ${genel.surum}`, genel.notlar.map(n => `<section class="kart"><h2>Sürüm ${n.surum} <span class="soluk" style="font-weight:400">${n.tarih}</span></h2><ul class="notlar">${n.notlar.map(m => `<li>${kac(m)}</li>`).join("")}</ul></section>`).join("")];
 const yok = () => ["Kayıt bulunamadı", "", `<section class="kart bos"><p>Bu kayıt silinmiş ya da başka bir ayda.</p><div class="dugmeler"><a class="dugme" href="#/">Genel Bakış'a dön</a></div></section>`];
 
 // ---------- çizim ----------
@@ -249,6 +250,7 @@ function ciz() {
   if (s !== "p") { taslak = null; kirli = false; }
   let v;
   if (s === "ayar") v = ayarSayfa();
+  else if (s === "notlar") v = notSayfa();
   else if (!ay || !ay.atolyeler.length && !s) v = ["İşyurdu Maliyet", ay?.ad || "", `<section class="kart bos"><h2>${ay ? "Bu ayda atölye yok" : "Henüz kayıt yok"}</h2><p>Maliyet pusulası dosyalarınızı (Excel ya da LibreOffice) seçin ya da ayı elle doldurun.</p><div class="dugmeler"><button class="birincil" data-is="excel-sec">Dosya seç</button>${ay ? '<button data-is="atolye-ekle">Atölye ekle</button>' : '<button data-is="yeni-ay">Boş ay aç</button>'}</div></section>`];
   else if (s === "a") v = atolyeSayfa(n);
   else if (s === "p") v = pusulaSayfa(n);
@@ -259,7 +261,7 @@ function ciz() {
   $("#baslik").innerHTML = v[0]; $("#altbaslik").innerHTML = v[1]; $("#sayfa").innerHTML = v[2];
   const ust = s === "p" || s === "c" ? pusulaBul(n)[0]?.id : s === "a" || s === "ca" ? n : null;
   const bag = (url, ad, secili, ek = "") => `<a href="${url}"${secili ? ' aria-current="page"' : ""}><span>${ad}</span>${ek}</a>`;
-  $("#menu").innerHTML = bag("#/", "Genel Bakış", !s) + (ay ? `<p class="buyuk">ATÖLYELER</p>` + ay.atolyeler.map(a => bag("#/a/" + a.id, kac(kisaAd(a.ad)), a.id === ust)).join("") + `<p>Araçlar</p>` + bag("#/malzeme", "Malzemeler", s === "malzeme") : "") + bag("#/ayar", "Dosyalar ve ayarlar", s === "ayar");
+  $("#menu").innerHTML = bag("#/", "Genel Bakış", !s) + (ay ? `<p class="buyuk">ATÖLYELER</p>` + ay.atolyeler.map(a => bag("#/a/" + a.id, kac(kisaAd(a.ad)), a.id === ust)).join("") + `<p>Araçlar</p>` + bag("#/malzeme", "Malzemeler", s === "malzeme") : "") + bag("#/ayar", "Dosyalar ve ayarlar", s === "ayar") + bag("#/notlar", "Güncelleme notları", s === "notlar");
   $("#ay-sil").hidden = !ay;
   $("#surum").textContent = "Sürüm " + genel.surum;
   $("#tema").textContent = document.documentElement.dataset.tema === "acik" ? "Koyu görünüm" : "Açık görünüm";
@@ -281,10 +283,12 @@ async function dagitimYaz(degistir) {
 }
 const ISLER = {
   "yazdir": () => print(),
+  "pencere": async e => { if (!(await api("pencere?is=" + e.dataset.k, {})).oldu) throw Error("Olmadı. Tam ekran için F11, kapatmak için Alt+F4 tuşlarına basın."); },
+  "urun-al": e => { const a = ay.atolyeler.find(x => x.id === Number(e.dataset.id)); dosyaSec(TABLO, true, d => urunAl(a, d)); },
   "surum-bak": async () => { SR = await api("surumbak", {}); surumGoster(); if (SR.yeni) return ISLER.guncelle(); bildir(`En yeni sürümü kullanıyorsunuz: ${SR.surum}`); },
   "guncelle": () => { if (kirli) throw Error("Önce açık üründeki değişiklikleri kaydedin.");
     const y = SR.yeni, ilk = SR.acilis;
-    pencere(`Sürüm ${kac(y.surum)} kurulsun mu?`, `${y.yenilikler.length ? `<ul>${y.yenilikler.map(m => `<li>${kac(m)}</li>`).join("")}</ul>` : ""}<p>Kayıtlarınız silinmez, önce yedekleri alınır. Program kısa süre kapanıp bu pencerede yeniden açılır.</p>`, "Güncelle",
+    pencere("Güncelleme var", `<p>Sürüm <b>${kac(y.surum)}</b> çıktı. Kullandığınız sürüm ${kac(SR.surum)}.</p>${y.yenilikler.length ? `<ul>${y.yenilikler.map(m => `<li>${kac(m)}</li>`).join("")}</ul>` : ""}<p>Kayıtlarınız silinmez, önce yedekleri alınır. Program kısa süre kapanıp bu pencerede yeniden açılır.</p>`, "İndir ve kur",
       async () => { await api("guncelle", {}); setTimeout(() => guncellemeIzle(ilk)); }); },
   "tumu": () => { tumu = !tumu; ciz(); },
   "yeni-ay": yeniAy,
@@ -356,9 +360,13 @@ function dosyaSec(uzanti, coklu, isle) {
 // ---------- güncelleme ----------
 let SR = null;
 const surumGoster = () => { const d = $("#guncelle"); d.hidden = !SR?.yeni; d.title = SR?.yeni ? `Yeni sürüm var: ${SR.yeni.surum}` : ""; };
-async function surumBak() { try { SR = await api("surum"); surumGoster(); } catch {} }
+let soylenen = ""; // yeni sürüm her açılışta bir kez kendiliğinden söylenir; açık pencerenin ya da kaydedilmemiş işin üstüne çıkmaz
+async function surumBak() {
+  try { SR = await api("surum"); surumGoster(); } catch { return; }
+  if (SR.yeni && !SR.asama && soylenen !== SR.yeni.surum && !kirli && !$("#pencere").open) { soylenen = SR.yeni.surum; ISLER.guncelle(); }
+}
 async function guncellemeIzle(ilk) {
-  const p = $("#pencere");
+  const p = $("#pencere"); p.className = "";
   p.innerHTML = `<h2>Güncelleniyor</h2><p role="status" style="margin:10px 0"></p><progress max="100"></progress>`;
   p.oncancel = e => e.preventDefault(); p.showModal();
   const yaz = m => { const s = p.querySelector("p"); if (s.textContent !== m) s.textContent = m; }, cubuk = p.querySelector("progress");
@@ -371,6 +379,26 @@ async function guncellemeIzle(ilk) {
     else { yaz(i > 180 ? "Beklenenden uzun sürdü. Bu pencereyi kapatıp programı yeniden açın." : "Kuruluyor. Pencereyi kapatmayın, program birazdan kendiliğinden açılır."); cubuk.removeAttribute("value"); }
     await new Promise(r => setTimeout(r, 500));
   }
+}
+// UYAP'tan inen ürün dosyaları: her dosya bir ürün. Yazmadan önce hangi ürüne gideceği gösterilir ve değiştirilebilir.
+async function urunAl(a, dosyalar) {
+  const liste = [];
+  for (const d of dosyalar) { try { liste.push({ d, u: await api(`urunbak?id=${a.id}&ad=${encodeURIComponent(d.name)}`, d) }); } catch (x) { liste.push({ d, hata: x.message }); } }
+  const iyi = liste.filter(x => x.u), kotu = liste.filter(x => x.hata);
+  if (!iyi.length) throw Error(kotu.map(x => `${x.d.name}: ${x.hata}`).join(" "));
+  const bilgi = u => [`${sayiYaz(u.miktar)} ${kac(u.birim)}, satış ${tl(u.fiyat)} TL, ${u.kalemler.length} malzeme: ${tl(u.malzeme)} TL`, `Sipariş ${kac(u.siparis)}${u.tarih ? ", dosya tarihi " + tarihYaz(u.tarih) : ""}`].join("<br>");
+  const uyarilar = u => [u.yazilan ? `Dosyanın açıklamasında ${sayiYaz(u.yazilan)}, tablosunda ${sayiYaz(u.miktar)} yazıyor; tablodaki alınır.` : "", u.gider ? `Dosyadaki ${tl(u.gider)} TL ücret ve diğer gider alınmaz; atölye sayfasından dağıtın.` : ""].filter(Boolean).map(m => `<small class="eks">${m}</small>`).join("");
+  pencere("Excel'den ürün ekle", `<p><b>${kac(kisaAd(a.ad))}</b>, <b>${ay.ad}</b> ayına yazılacak.</p>
+    ${kotu.length ? `<p class="uyari">Alınamayan: ${kotu.map(x => `${kac(x.d.name)}: ${kac(x.hata)}`).join("<br>")}</p>` : ""}
+    <div class="secim"><table><thead><tr><th>Dosya</th><th style="width:46%">Yazılacağı ürün</th></tr></thead><tbody>${iyi.map(({ d, u }, i) => `<tr><td><b>${kac(d.name)}</b><small>${bilgi(u)}</small>${uyarilar(u)}</td><td><select name="id${i}" aria-label="${kac(d.name)} için ürün"><option value="">+ Yeni ürün</option>${a.pusulalar.map(p => `<option value="${p.id}"${p.id === u.id ? " selected" : ""}>${kac(p.urun)}</option>`).join("")}</select><input name="ad${i}" value="${kac(u.urun)}" aria-label="Yeni ürünün adı"><small data-not></small></td></tr>`).join("")}</tbody></table></div>
+    <label class="alan" id="yeni-kdv" style="max-width:220px">Yeni ürünlerin KDV oranı (%)<input name="kdv" type="number" min="0" max="100" step="any" value="${a.pusulalar[0]?.kdv ?? 1}"></label>
+    <p class="soluk">Seçilen ürünün malzemesi, miktarı ve satış fiyatı dosyadakiyle değişir; ücret, SGK ve öbür giderleri kalır. Önce yedek alınır.</p>`, iyi.length > 1 ? `${iyi.length} ürünü al` : "Al", async f => {
+      await api("urunal", { atolye_id: a.id, kdv: Number(f.kdv), urunler: iyi.map(({ u }, i) => ({ id: Number(f["id" + i]) || null, urun: f["ad" + i], siparis: u.siparis, birim: u.birim, miktar: u.miktar, fiyat: u.fiyat, kalemler: u.kalemler })) });
+      await yenile(); bildir(iyi.length > 1 ? `${iyi.length} ürün alındı.` : "Ürün alındı."); });
+  const p = $("#pencere"); p.className = "genis";
+  const goster = () => { let yeni = 0; iyi.forEach(({ u }, i) => { const s = p.querySelector(`[name=id${i}]`), ad = p.querySelector(`[name=ad${i}]`), k = Number(s.value); ad.hidden = !!k; if (!k) yeni++;
+    s.closest("td").querySelector("[data-not]").textContent = !k ? "Yeni ürün olarak eklenecek" : u.dolu.includes(k) ? "Dolu: malzemesi ve satışı yenilenecek" : "Boş ürün doldurulacak"; }); $("#yeni-kdv").hidden = !yeni; };
+  p.querySelectorAll(".secim select").forEach(s => s.onchange = goster); goster();
 }
 async function excelAl(dosyalar) {
   const liste = [];
@@ -400,7 +428,7 @@ $("#donem").onchange = dene(async e => {
   if (kirli && !confirm("Kaydedilmemiş değişiklikler silinsin mi?")) return e.target.value = ay.id;
   kirli = false; taslak = null; await yukle(id);
   const a = ad && ay.atolyeler.find(x => x.ad === ad); // aynı atölyenin öbür ayına geçer
-  if (location.hash.length > 2 && !/malzeme|ayar/.test(location.hash)) history.replaceState(null, "", a ? "#/a/" + a.id : "#/");
+  if (location.hash.length > 2 && !/malzeme|ayar|notlar/.test(location.hash)) history.replaceState(null, "", a ? "#/a/" + a.id : "#/");
   ciz();
 });
 let onceki = location.hash;

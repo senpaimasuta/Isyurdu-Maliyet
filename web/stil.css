@@ -99,6 +99,10 @@ input.hatali { border-color: var(--kirmizi); background: var(--kirmizi-z); }
 .gosterge { display: flex; gap: 16px; font-size: 12px; color: var(--soluk); margin-bottom: 12px; }
 .gosterge span::before { content: ""; display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--r); }
 
+.tam-ekran { display: none; } @media (display-mode: fullscreen) { .tam-ekran { display: flex; } }
+dialog.genis { width: min(860px, calc(100vw - 32px)); }
+.secim { max-height: 55vh; overflow: auto; } .secim td { vertical-align: top; } .secim input, .secim select { margin-bottom: 4px; }
+.notlar { margin: 6px 0 0; padding-left: 18px; }
 dialog { border: 1px solid var(--cizgi-koyu); border-radius: 12px; padding: 22px; width: min(520px, calc(100vw - 32px)); color: var(--metin); background: var(--kart); }
 dialog::backdrop { background: #020617b0; }
 dialog form { display: grid; gap: 14px; }
