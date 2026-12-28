@@ -1,13 +1,8 @@
 {
- "surum": "2.1",
- "boyut": 10184171,
- "sha256": "2666d0c045e750abffe9d720497da98288115abd859715b92d70910f1e9207f4",
+ "surum": "2.2",
+ "boyut": 10186091,
+ "sha256": "377f1e540694c8f95728fec9cd5fd8c7b039ae52c3448a9f8d0eda48ed52b6ed",
  "yenilikler": [
-  "Depo sayfası eklendi: UYAP depo listesi alınır, elle malzeme ve giriş çıkış yazılır, pusulalarda kullanılanlar kendiliğinden düşer.",
-  "Depo dökümü eklendi: seçilen aylarda hangi atölye hangi malzemeden ne kadar ve kaç liralık kullanmış; yazdırılır, Excel'e aktarılır.",
-  "Amortisman ve bütün tutarlar kuruşa yuvarlanır; önerilen tutar neyse o eklenir.",
-  "“Satışın yüzde kaçı maliyet?” grafiği tek ürünlü hizmet atölyelerinde de görünür.",
-  "Pusuladaki müdür unvanı “İşyurdu Müdürü” ya da “İşyurdu Müdür V.” olarak seçilir.",
-  "Program tam ekran yerine, ekranı kaplayan normal pencerede açılır."
+  "Pusulada sağdaki amortisman bilgisi artık hep görünür: eklenecek tutarı kuruşuyla söyler, fark kalmadıysa bunu da yazar."
  ]
 }
