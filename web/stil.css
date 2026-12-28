@@ -137,7 +137,7 @@ dialog .dugmeler { justify-content: flex-end; }
   .sadece-cikti { display: block; }
   main { display: block; padding: 0; }
   .kart { border: 0; padding: 0 0 14px; } .kaydir { overflow: visible; margin: 0; padding: 0; }
-  table { font-size: 10.5px; } td, th { padding: 4px 5px; } tr { break-inside: avoid; }
+  table { font-size: 10.5px; } td, th { padding: 4px 5px; } tr { break-inside: avoid; } tfoot { display: table-row-group; } .kart > h2 { margin: 6px 0; break-after: avoid; } .uyari { margin: 0 0 8px; }
   .evrak { page: dik; zoom: var(--olcek, 1); width: auto; margin: 0; padding: 0 1px; break-after: page; } .evrak:last-child { break-after: auto; }
   * { print-color-adjust: exact; }
 }

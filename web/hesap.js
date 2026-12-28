@@ -11,6 +11,8 @@
   // Kuruşa yukarı yuvarlar; 9,49 gibi tam değerler kayan nokta yüzünden 9,50 olmasın.
   const yukari = x => Math.ceil(x * 100 - 1e-6) / 100;
 
+  const kurus = x => Math.round(x * 100 + 1e-6) / 100;
+
   function pusula(p, a) {
     const malzeme = topla(p.kalemler, k => k.miktar * k.fiyat);
     const gider = topla(GIDERLER, ([k]) => p.giderler[k]);
@@ -19,11 +21,15 @@
     const kdvsiz = a.fiyatKdvli ? satis / (1 + p.kdv / 100) : satis;
     const miktar = a.tur === "mal" ? (p.satislar[0]?.adet || 0) : topla(p.satislar, s => s.adet);
     const s = { malzeme, gider, maliyet, satis, kdvsiz, miktar, kar: kdvsiz - maliyet,
-      isci: (p.giderler.ucret || 0) + (p.giderler.sgk || 0), birim: null, yuvarlak: null, amortismanFarki: 0 };
+      isci: (p.giderler.ucret || 0) + (p.giderler.sgk || 0), birim: null, yuvarlak: null, amortismanFarki: 0, amortismanYeni: p.giderler.amortisman || 0 };
     if (a.tur === "mal" && miktar > 0) {
       s.birim = maliyet / miktar;
-      s.yuvarlak = yukari(s.birim);
-      s.amortismanFarki = s.yuvarlak * miktar - maliyet;
+      s.yuvarlak = Math.round(s.birim * 100) / 100;
+      if (Math.abs(s.yuvarlak * miktar - maliyet) > 0.0051) { // amortisman kuruşla yazıldığı için yarım kuruşa kadar fark tamam sayılır
+        s.yuvarlak = yukari(s.birim);
+        const fark = s.yuvarlak * miktar - maliyet;
+        s.amortismanFarki = kurus(fark); s.amortismanYeni = kurus(s.amortismanYeni + fark);
+      }
     }
     s.bos = !maliyet && !satis;
     s.eksik = !maliyet && satis > 0;       // satış var, maliyet yazılmamış: kârı yanıltır
@@ -73,6 +79,6 @@
     return [...m.values()].map(e => ({ ...e, yerler: [...e.yerler] })).sort((x, y) => y.tutar - x.tutar);
   }
 
-  const H = { GIDERLER, pusula, ozet, atolye, dagit, malzemeler, yukari, topla };
+  const H = { GIDERLER, pusula, ozet, atolye, dagit, malzemeler, yukari, kurus, topla };
   if (typeof module !== "undefined") module.exports = H; else kok.Hesap = H;
 })(typeof window === "undefined" ? globalThis : window);
