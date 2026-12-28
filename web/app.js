@@ -8,6 +8,7 @@ const yuzde = x => x == null ? "" : (x < 0 ? "-%" : "%") + Math.abs(x * 100).toL
 const renk = x => x < -0.005 ? "eks" : "art";
 const kisaAd = ad => ad.replace(/ ATÖLYESİ$/i, "");
 const tarihYaz = t => t.split("-").reverse().join(".");
+const ayYaz = a => new Date(a + "-01T00:00").toLocaleDateString("tr-TR", { month: "long", year: "numeric" });
 
 // "1.633,66", "1633,66" ve "1633.66" aynı sayıdır; "1.500" bin beş yüzdür. Boş = 0, okunamayan = NaN.
 function sayiOku(s) {
@@ -81,7 +82,7 @@ function yeniAy() {
   pencere("Yeni ay aç", `${alan("ay", "Ay", `${y}-${String(a).padStart(2, "0")}`, 'type="month" required')}
     ${genel.donemler.length ? `<label class="alan">Başlangıç<select name="kaynak">${genel.donemler.map(d => `<option value="${d.id}">${d.ad} ayındaki atölye ve ürünlerle başla</option>`).join("")}<option value="">Boş başla</option></select></label>
     <p class="soluk">Ürünler, malzemeler ve fiyatlar gelir; miktarlar, satış adetleri ve giderler boş başlar.</p>` : ""}`,
-    "Ayı aç", async f => { const r = await api("donem", { ay: f.ay, kaynak: Number(f.kaynak) || null }); location.hash = "#/"; await yenile(r.id); });
+    "Ayı aç", async f => { const r = await api("donem", { ay: f.ay, kaynak: Number(f.kaynak) || null }); location.hash = "#/"; await yenile(r.id); if (genel.depo.length) bildir(`${ay.ad} açıldı. Deposu, önceki aydan kalan malzemelerle başlıyor.`); });
 }
 
 function atolyePenceresi(a) {
@@ -268,36 +269,46 @@ function bekleyen(baslik, getir) {
   dene(async () => { await getir(); if (location.hash === yol) ciz(); })();
   return [baslik, "", `<section class="kart bos"><p>Yükleniyor…</p></section>`];
 }
+let bitenler = false; // önceki aylarda bitmiş malzemeler de görünsün
+const depoGetir = async () => { DP ||= await api("depo" + (ay ? "?ay=" + ay.ay : "")); };
 function depoSayfa() {
-  if (!DP) return bekleyen("Depo", async () => { DP = await api("depo"); });
-  const l = DP.satirlar, eksi = l.filter(x => x.kalan < 0), farkli = l.filter((x, i) => x.birimFarki && l.findIndex(y => y.birimFarki && y.ad === x.ad) === i), dugmeler = `<button data-is="depo-ekle">Malzeme ekle</button><button${l.length ? "" : ' class="birincil"'} data-is="depo-al">UYAP listesini al</button>`;
+  if (!DP) return bekleyen("Depo", depoGetir);
+  const l = DP.satirlar, biten = l.filter(x => x.biten).length, acik = bitenler ? l : l.filter(x => !x.biten), eksi = l.filter(x => x.kalan < 0), farkli = l.filter((x, i) => x.birimFarki && l.findIndex(y => y.birimFarki && y.ad === x.ad) === i), dugmeler = `<button data-is="depo-ekle">Malzeme ekle</button><button${l.length ? "" : ' class="birincil"'} data-is="depo-al">UYAP listesini al</button>`;
   if (!l.length) return ["Depo", "", `<section class="kart bos"><h2>Depo listesi boş</h2><p>UYAP'tan inen depo sayım listesini alın ya da malzemeleri elle ekleyin.</p><div class="dugmeler">${dugmeler}</div></section>`];
-  return ["Depo", `${DP.tarih ? `UYAP listesi ${tarihYaz(DP.tarih)}, ` : ""}${l.length} satır`, `
-    <h2 class="sadece-cikti">Depo listesi, ${tarihYaz(new Date().toLocaleDateString("sv"))}</h2>
+  return ["Depo", `${DP.ayAdi}, ${acik.length} satır${DP.tarih ? `, UYAP listesi ${tarihYaz(DP.tarih)}` : ""}`, `
+    <h2 class="sadece-cikti">Depo listesi, ${DP.ayAdi}</h2>
+    ${ay && ay.ay < DP.baslangic ? `<div class="uyari ust ekran"><span>${ay.ad} pusulalarında kullanılan malzeme depodan düşülmüyor, çünkü düşüm ${DP.baslangicAdi} ayında başlıyor. Aşağıda ${DP.ayAdi} deposu var.</span><button data-is="depo-baslat">${ay.ad} ayından başlat</button></div>` : ""}
     <section class="kart sonuclar"><div><span>Depoda kalan</span><b>${tl(H.topla(l, x => x.kalan * x.fiyat))}</b><small>${l.filter(x => x.kalan > 0).length} satırda malzeme var</small></div>
-      <div><span>Listedeki ve elle eklenen</span><b>${tl(H.topla(l, x => x.giren * x.fiyat))}</b></div>
+      <div><span>Ay başında</span><b>${tl(H.topla(l, x => x.acilis * x.fiyat))}</b><small>${DP.oncekiAdi ? `${DP.oncekiAdi} sonunda kalan` : "Başlangıç listesi"}</small></div>
+      <div><span>Eklenen / çıkarılan</span><b>${tl(H.topla(l, x => (x.giren - x.acilis) * x.fiyat))}</b></div>
       <div><span>Pusulalarda kullanılan</span><b>${tl(H.topla(l, x => x.kullanilan * x.fiyat))}</b><small>Depo fiyatıyla</small></div></section>
     ${eksi.length ? `<p class="uyari">${eksi.length} malzemede kullanılan, depodakinden çok: ${eksi.slice(0, 5).map(x => kac(x.ad)).join(", ")}${eksi.length > 5 ? " ve ötekiler" : ""}. Kalan miktarı eksi görünür.</p>` : ""}
     ${farkli.length ? `<p class="uyari">Birimi pusulada farklı yazılan ${farkli.length} malzeme var: ${farkli.map(x => `${kac(x.ad)} (depoda ${kac(x.birim)}, pusulada ${kac(x.birimFarki)})`).join(", ")}. Miktar çevrilmeden, yazıldığı gibi düşülür.</p>` : ""}
-    <section class="kart ekran"><div class="alanlar" style="align-items:end"><label class="alan" style="max-width:240px">Düşümün başladığı ay<input type="month" id="depo-bas" value="${DP.baslangic}" required></label></div><p style="margin-top:8px">${DP.baslangicAdi} ve sonrasındaki pusulalarda kullanılan malzemeler düşülür. Önceki ayların kullanımı UYAP listesinde zaten düşülmüş sayılır.</p></section>
-    <section class="kart"><div class="ust"><h2>Depo listesi</h2><div class="dugmeler ekran"><input type="search" data-tablo="depo-tablo" placeholder="Malzeme ara" aria-label="Malzeme ara" style="width:200px">${dugmeler}<a class="dugme" href="/api/depodisa">Excel'e aktar</a><button data-is="yazdir">Yazdır</button><a class="dugme" href="#/dokum">Kullanım dökümü</a></div></div>
-    <div class="kaydir"><table id="depo-tablo"><thead><tr><th>Malzeme</th><th>Birim</th><th class="r">Listedeki</th><th class="r">Eklenen / çıkarılan</th><th class="r">Kullanılan</th><th class="r">Kalan</th><th class="r">Birim fiyatı</th><th class="r">Kalan tutar</th><th class="ekran"></th></tr></thead><tbody>
-    ${l.map(x => { const h = x.giren - x.miktar; return `<tr><td><b>${kac(x.ad)}</b><small>${kac(x.kod)}${x.el ? `${x.kod ? ", " : ""}elle eklendi` : ""}</small></td><td>${kac(x.birim)}</td><td class="r">${sayiYaz(x.miktar) || 0}</td><td class="r">${h ? (h > 0 ? "+" : "") + sayiYaz(H.kurus(h * 1e4) / 1e4) : ""}</td><td class="r">${sayiYaz(x.kullanilan)}${x.kullanilan ? `<small style="white-space:normal">${yerYaz(x.yerler)}</small>` : ""}</td><td class="r"><b${x.kalan < 0 ? ' class="eks"' : ""}>${sayiYaz(x.kalan) || 0}</b></td><td class="r">${tl(x.fiyat)}</td><td class="r">${tl(x.kalan * x.fiyat)}</td><td class="r ekran"><button class="kucuk" data-is="depo-hareket" data-id="${x.id}" aria-label="${kac(x.ad)} için giriş ya da çıkış yaz">Ekle / çıkar</button> <button class="kucuk" data-is="depo-duzenle" data-id="${x.id}" aria-label="${kac(x.ad)} malzemesini düzenle">Düzenle</button></td></tr>`; }).join("")}
-    </tbody><tfoot><tr><td colspan="7">Toplam</td><td class="r">${tl(H.topla(l, x => x.kalan * x.fiyat))}</td><td class="ekran"></td></tr></tfoot></table></div></section>
+    <section class="kart ekran"><div class="alanlar" style="align-items:end"><label class="alan" style="max-width:240px">Düşümün başladığı ay<input type="month" id="depo-bas" value="${DP.baslangic}" required></label></div><p style="margin-top:8px">Pusulalarda kullanılan malzeme bu aydan başlayarak düşülür. Ay sonunda kalan, sonraki ayın deposu olur. Başka ayın deposu için yukarıdan ay seçin.</p></section>
+    <section class="kart"><div class="ust"><h2>Depo listesi</h2><div class="dugmeler ekran"><input type="search" data-tablo="depo-tablo" placeholder="Malzeme ara" aria-label="Malzeme ara" style="width:200px">${dugmeler}<a class="dugme" href="/api/depodisa?ay=${DP.ay}">Excel'e aktar</a><button data-is="yazdir">Yazdır</button><a class="dugme" href="#/dokum">Kullanım dökümü</a></div></div>
+    <div class="kaydir"><table id="depo-tablo"><thead><tr><th>Malzeme</th><th>Birim</th><th class="r">Ay başında</th><th class="r">Eklenen / çıkarılan</th><th class="r">Kullanılan</th><th class="r">Kalan</th><th class="r">Birim fiyatı</th><th class="r">Kalan tutar</th><th class="ekran"></th></tr></thead><tbody>
+    ${acik.map(x => { const h = x.giren - x.acilis; return `<tr><td><b>${kac(x.ad)}</b><small>${kac(x.kod)}${x.el ? `${x.kod ? ", " : ""}elle eklendi` : ""}</small></td><td>${kac(x.birim)}</td><td class="r">${sayiYaz(x.acilis) || 0}</td><td class="r">${h ? (h > 0 ? "+" : "") + sayiYaz(H.kurus(h * 1e4) / 1e4) : ""}</td><td class="r">${sayiYaz(x.kullanilan)}${x.kullanilan ? `<small style="white-space:normal">${yerYaz(x.yerler)}</small>` : ""}</td><td class="r"><b${x.kalan < 0 ? ' class="eks"' : ""}>${sayiYaz(x.kalan) || 0}</b></td><td class="r">${tl(x.fiyat)}</td><td class="r">${tl(x.kalan * x.fiyat)}</td><td class="r ekran"><button class="kucuk" data-is="depo-hareket" data-id="${x.id}" aria-label="${kac(x.ad)} için giriş ya da çıkış yaz">Ekle / çıkar</button> <button class="kucuk" data-is="depo-duzenle" data-id="${x.id}" aria-label="${kac(x.ad)} malzemesini düzenle">Düzenle</button></td></tr>`; }).join("")}
+    </tbody><tfoot><tr><td colspan="7">Toplam</td><td class="r">${tl(H.topla(l, x => x.kalan * x.fiyat))}</td><td class="ekran"></td></tr></tfoot></table></div>
+    ${biten ? `<div class="ust ekran" style="margin:12px 0 0"><span class="soluk">Önceki aylarda biten ${biten} malzeme ${bitenler ? "de listede" : "gizli"}.</span><button data-is="bitenler">${bitenler ? "Gizle" : "Göster"}</button></div>` : ""}</section>
     ${DP.olmayan.length ? `<section class="kart"><h2>Pusulalarda olup depo listesinde bulunmayanlar</h2><p style="margin-bottom:10px">Bunlar hiçbir yerden düşülmedi. Depoda başka adla duruyorsa iki yerde aynı adı yazın.</p><div class="kaydir"><table><thead><tr><th>Malzeme</th><th class="r">Kullanılan</th><th>Atölyeler</th><th class="r">Tutar</th></tr></thead><tbody>${DP.olmayan.map(x => `<tr><td><b>${kac(x.ad)}</b></td><td class="r">${sayiYaz(x.miktar)} ${kac(x.birim)}</td><td class="soluk">${yerYaz(x.yerler)}</td><td class="r">${tl(x.tutar)}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`];
 }
+// Bugün açık aydaysa bugün, değilse o ayın son günü: yazılan hareket bakılan ayda görünür.
+function hareketGunu() {
+  const b = new Date().toLocaleDateString("sv"), [y, a] = DP.ay.split("-").map(Number);
+  return b.startsWith(DP.ay) ? b : `${DP.ay}-${new Date(y, a, 0).getDate()}`;
+}
 function depoPenceresi(x) {
-  pencere(x ? "Malzemeyi düzenle" : "Depoya malzeme ekle", `${alan("ad", "Malzeme adı", x?.ad, 'required maxlength="200"')}<div class="alanlar">${alan("birim", "Birim", x?.birim || "Adet", 'list="birimler" maxlength="30"')}${alan("miktar", x ? "Listedeki miktar" : "Miktar", sayiYaz(x?.miktar || 0), 'inputmode="decimal"')}${alan("fiyat", "Birim fiyatı", paraYaz(x?.fiyat || 0), 'inputmode="decimal"')}</div>${alan("kod", "Taşınır kodu (isteğe bağlı)", x?.kod, 'maxlength="60"')}
+  pencere(x ? "Malzemeyi düzenle" : "Depoya malzeme ekle", `${alan("ad", "Malzeme adı", x?.ad, 'required maxlength="200"')}<div class="alanlar">${alan("birim", "Birim", x?.birim || "Adet", 'list="birimler" maxlength="30"')}${alan("miktar", x ? `Miktar (${ayYaz(x.ilkAy)} başında)` : "Miktar", sayiYaz(x?.miktar || 0), 'inputmode="decimal"')}${alan("fiyat", "Birim fiyatı", paraYaz(x?.fiyat || 0), 'inputmode="decimal"')}</div>${alan("kod", "Taşınır kodu (isteğe bağlı)", x?.kod, 'maxlength="60"')}
     <datalist id="birimler">${Object.keys(KISA).map(b => `<option value="${b}">`).join("")}</datalist>${x ? `<p><button type="button" class="kucuk tehlike" data-is="depo-sil" data-id="${x.id}">Bu malzemeyi listeden sil</button></p>` : ""}`, x ? "Kaydet" : "Ekle", async f => {
       const miktar = sayiOku(f.miktar), fiyat = sayiOku(f.fiyat);
       if (Number.isNaN(miktar + fiyat)) throw Error("Miktar ya da fiyat okunamadı.");
-      await api("depo", { id: x?.id, ad: f.ad, birim: f.birim, kod: f.kod, miktar, fiyat }); await yenile(); bildir(x ? "Kaydedildi." : "Malzeme eklendi."); });
+      await api("depo", { id: x?.id, ad: f.ad, birim: f.birim, kod: f.kod, miktar, fiyat, ay: DP.ay }); await yenile(); bildir(x ? "Kaydedildi." : "Malzeme eklendi."); });
 }
 function dokumSayfa() {
   const aylar = genel.donemler;
   if (!aylar.length) return ["Depo dökümü", "", `<section class="kart bos"><p>Henüz pusula yok.</p></section>`];
   for (const k of ["ilk", "son"]) if (!aylar.some(d => d.ay === DS[k])) DS[k] = ay.ay;
-  if (!DK) return bekleyen("Depo dökümü", async () => { const y = `ilk=${DS.ilk}&son=${DS.son}`; DP ||= await api("depo"); DK = await api(`dokum?${y}&atolye=${encodeURIComponent(DS.atolye || "")}`); });
+  if (!DK) return bekleyen("Depo dökümü", async () => { const y = `ilk=${DS.ilk}&son=${DS.son}`; await depoGetir(); DK = await api(`dokum?${y}&atolye=${encodeURIComponent(DS.atolye || "")}`); });
   const sec = (k, et, l) => `<label class="alan">${et}<select data-dokum="${k}">${l.map(([d, ad]) => `<option value="${kac(d)}"${d === (DS[k] || "") ? " selected" : ""}>${kac(ad)}</option>`).join("")}</select></label>`, ayl = [...aylar].reverse().map(d => [d.ay, d.ad]);
   const bas = `<th>Malzeme</th><th class="r">Miktar</th><th class="r">Ortalama fiyat</th><th class="r">Tutar</th>`, sat = x => `<td><b>${kac(x.ad)}</b></td><td class="r">${sayiYaz(x.miktar)} ${kac(x.birim)}</td><td class="r">${tl(x.tutar / x.miktar)}</td><td class="r">${tl(x.tutar)}</td>`;
   return ["Depo dökümü", DK.aralik, `<h2 class="sadece-cikti">Atölyelerin malzeme kullanımı, ${DK.aralik}</h2>
@@ -385,18 +396,20 @@ const ISLER = {
     pencere("Güncelleme var", `<p>Sürüm <b>${kac(y.surum)}</b> çıktı. Kullandığınız sürüm ${kac(SR.surum)}.</p>${y.yenilikler.length ? `<ul>${y.yenilikler.map(m => `<li>${kac(m)}</li>`).join("")}</ul>` : ""}<p>Kayıtlarınız silinmez, önce yedekleri alınır. Program kısa süre kapanıp bu pencerede yeniden açılır.</p>`, "İndir ve kur",
       async () => { await api("guncelle", {}); setTimeout(() => guncellemeIzle(ilk)); }); },
   "depo-ekle": () => depoPenceresi(),
+  "bitenler": () => { bitenler = !bitenler; ciz(); },
+  "depo-baslat": async () => { const ad = ay.ad; await api("depoayar", { baslangic: ay.ay }); await yenile(); bildir(`Düşüm ${ad} ayından başlıyor.`); },
   "depo-duzenle": e => depoPenceresi(DP.satirlar.find(x => x.id === Number(e.dataset.id))),
   "depo-sil": e => { const x = DP.satirlar.find(x => x.id === Number(e.dataset.id)); $("#pencere").close();
-    pencere("Silinsin mi?", `<p><b>${kac(x.ad)}</b>, ${sayiYaz(x.miktar) || 0} ${kac(x.birim)}, giriş ve çıkışlarıyla birlikte depo listesinden silinecek. Pusulalar değişmez. Silmeden önce yedek alınır.</p>`, "Sil", async () => { await api("sil", { tur: "depo", id: x.id }); await yenile(); bildir("Silindi."); }, true); },
+    pencere("Silinsin mi?", `<p><b>${kac(x.ad)}</b>, ${sayiYaz(x.miktar) || 0} ${kac(x.birim)}, giriş ve çıkışlarıyla birlikte bütün ayların depo listesinden silinecek. Pusulalar değişmez. Silmeden önce yedek alınır.</p>`, "Sil", async () => { await api("sil", { tur: "depo", id: x.id }); await yenile(); bildir("Silindi."); }, true); },
   "depo-hareket": e => { const x = DP.satirlar.find(x => x.id === Number(e.dataset.id));
-    pencere("Depoya ekle ya da çıkar", `<p><b>${kac(x.ad)}</b>, kalan ${sayiYaz(x.kalan) || 0} ${kac(x.birim)}</p><div class="alanlar"><label class="alan">İşlem<select name="yon"><option value="1">Depoya ekle</option><option value="-1">Depodan çıkar</option></select></label>${alan("miktar", "Miktar", "", 'inputmode="decimal" required')}${alan("tarih", "Tarih", new Date().toLocaleDateString("sv"), 'type="date" required')}</div>${alan("aciklama", "Açıklama (isteğe bağlı)", "", 'maxlength="200"')}
+    pencere("Depoya ekle ya da çıkar", `<p><b>${kac(x.ad)}</b>, kalan ${sayiYaz(x.kalan) || 0} ${kac(x.birim)}</p><div class="alanlar"><label class="alan">İşlem<select name="yon"><option value="1">Depoya ekle</option><option value="-1">Depodan çıkar</option></select></label>${alan("miktar", "Miktar", "", 'inputmode="decimal" required')}${alan("tarih", "Tarih", hareketGunu(), 'type="date" required')}</div>${alan("aciklama", "Açıklama (isteğe bağlı)", "", 'maxlength="200"')}
       ${x.hareketler.length ? `<div class="secim"><table><thead><tr><th>Tarih</th><th class="r">Miktar</th><th>Açıklama</th><th></th></tr></thead><tbody>${x.hareketler.map((h, i) => `<tr><td>${tarihYaz(h.tarih)}</td><td class="r">${h.miktar > 0 ? "+" : ""}${sayiYaz(h.miktar)}</td><td>${kac(h.aciklama)}</td><td class="r"><button type="button" class="kucuk tehlike" data-is="hareket-sil" data-id="${x.id}" data-i="${i}">Geri al</button></td></tr>`).join("")}</tbody></table></div>` : ""}`, "Kaydet", async f => {
-        const m = sayiOku(f.miktar); if (!m) throw Error("Miktar okunamadı.");
-        await api("depohareket", { id: x.id, miktar: m * Number(f.yon), tarih: f.tarih, aciklama: f.aciklama }); await yenile(); bildir("Kaydedildi."); }); },
+        const m = sayiOku(f.miktar), ayi = DP.ay; if (!m) throw Error("Miktar okunamadı.");
+        await api("depohareket", { id: x.id, miktar: m * Number(f.yon), tarih: f.tarih, aciklama: f.aciklama }); await yenile(); bildir(f.tarih.slice(0, 7) > ayi ? `Kaydedildi, ${ayYaz(f.tarih.slice(0, 7))} deposunda görünür.` : "Kaydedildi."); }); },
   "hareket-sil": async e => { await api("depohareket", { id: Number(e.dataset.id), sil: Number(e.dataset.i) }); $("#pencere").close(); await yenile(); bildir("Geri alındı."); },
   "depo-al": () => dosyaSec(TABLO, false, async ([d]) => {
-    const x = await api("depobak", d), silinen = [x.eski ? `Şimdiki ${x.eski} satırın yerine geçer` : "", x.elle ? `elle eklenen ${x.elle} malzeme` : "", x.hareket ? `yazılmış ${x.hareket} giriş çıkış` : ""].filter(Boolean);
-    pencere("UYAP depo listesini al", `<p><b>${x.kalem} satır</b>, toplam <b>${tl(x.tutar)} TL</b>${x.tarih ? `, liste tarihi ${tarihYaz(x.tarih)}` : ""}.</p><label class="alan">Düşümün başlayacağı ay<input name="ay" type="month" required value="${(x.tarih || new Date().toLocaleDateString("sv")).slice(0, 7)}"></label><p class="soluk">Bu ay ve sonrasındaki pusulalarda kullanılanlar listeden düşülür. Bu ayın kullanımı UYAP'ta zaten düşüldüyse bir sonraki ayı seçin.</p>${silinen.length ? `<p class="uyari">${silinen[0]}${silinen.length > 1 ? `; ${silinen.slice(1).join(" ve ")} de silinir` : ""}. Önce yedek alınır.</p>` : ""}`, "Al", async f => { await api("depoal?baslangic=" + f.ay, d); await yenile(); bildir("Depo listesi alındı."); }); }),
+    const x = await api("depobak", d), silinen = [x.eski ? `Şimdiki ${x.eski} satırın yerine geçer` : "", x.elle ? `elle eklenen ${x.elle} malzeme` : "", x.hareket ? `yazılmış ${x.hareket} giriş çıkış` : ""].filter(Boolean), liste = (x.tarih || new Date().toLocaleDateString("sv")).slice(0, 7), ilk = genel.donemler.find(d => d.ay <= liste)?.ay || liste; // pusulası olan son ay
+    pencere("UYAP depo listesini al", `<p><b>${x.kalem} satır</b>, toplam <b>${tl(x.tutar)} TL</b>${x.tarih ? `, liste tarihi ${tarihYaz(x.tarih)}` : ""}.</p><label class="alan">Düşümün başlayacağı ay<input name="ay" type="month" required value="${ilk}"></label><p class="soluk">Bu ay ve sonrasındaki pusulalarda kullanılanlar listeden düşülür. Bu ayın kullanımı UYAP'ta zaten düşüldüyse bir sonraki ayı seçin.</p>${silinen.length ? `<p class="uyari">${silinen[0]}${silinen.length > 1 ? `; ${silinen.slice(1).join(" ve ")} de silinir` : ""}. Önce yedek alınır.</p>` : ""}`, "Al", async f => { await api("depoal?baslangic=" + f.ay, d); await yenile(); bildir("Depo listesi alındı."); }); }),
   "tumu": () => { tumu = !tumu; ciz(); },
   "yeni-ay": yeniAy,
   "atolye-ekle": () => atolyePenceresi(),
