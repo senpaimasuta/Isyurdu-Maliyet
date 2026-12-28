@@ -155,10 +155,37 @@ def ay_adi(ay):
     return f"{AYLAR[int(ay[5:]) - 1]} {ay[:4]}"
 
 
+def ilk_personel(b, ayar):
+    """Personel listesi henüz yazılmadıysa kayıtlardaki imza sahipleriyle başlar."""
+    liste, gorulen = [], set()
+    for ad, gorev in [(ayar.get("mudur"), "İşyurdu Müdürü"), (ayar.get("tasinir"), "Taşınır Kayıt Yetkilisi"),
+                      *((json.loads(x["veri"])["sef"], "Atölye Şefi") for x in b.execute("SELECT a.veri FROM atolye a JOIN donem d ON d.id=a.donem_id ORDER BY d.ay DESC, a.sira, a.id"))]:
+        if ad and okuyucu.sade(ad) not in gorulen:
+            gorulen.add(okuyucu.sade(ad))
+            liste.append({"ad": ad, "gorev": gorev})
+    return liste
+
+
+def personel_kaydet(b, v):
+    liste, gorulen = [], set()
+    for k in v.get("liste") or []:
+        ad = metin(k.get("ad"), 100)
+        if not ad:
+            raise Hata("Ad soyad boş olamaz.")
+        if okuyucu.sade(ad) in gorulen:
+            raise Hata(f"{ad} listede zaten var.")
+        gorulen.add(okuyucu.sade(ad))
+        liste.append({"ad": ad, "gorev": metin(k.get("gorev"), 100)})
+    b.execute("INSERT INTO ayar VALUES ('personel',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(liste),))
+    return 0
+
+
 def durum():
     with closing(baglan()) as b:
-        return {"surum": SURUM, "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
-                "ayar": {r["anahtar"]: r["deger"] for r in b.execute("SELECT * FROM ayar")}}
+        ayar = {r["anahtar"]: r["deger"] for r in b.execute("SELECT * FROM ayar")}
+        kisiler = ayar.pop("personel", None)
+        return {"surum": SURUM, "personel": json.loads(kisiler) if kisiler else ilk_personel(b, ayar), "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
+                "ayar": ayar}
 
 
 def donem_oku(b, kid):
@@ -264,7 +291,7 @@ def dagitim_kaydet(b, v):
 
 
 def ayar_kaydet(b, v):
-    for k in ("mudur", "tasinir"):
+    for k in {"mudur", "tasinir"} & v.keys():
         b.execute("INSERT INTO ayar VALUES (?,?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (k, metin(v.get(k))))
     return 0
 
@@ -272,10 +299,10 @@ def ayar_kaydet(b, v):
 def sil(b, v):
     if v.get("tur") not in ("donem", "atolye", "pusula"):
         raise Hata("Silinecek kayıt belli değil.")
-    s = tek(b, v["tur"], v.get("id"))
+    idler = [tek(b, v["tur"], i)["id"] for i in v.get("idler") or [v.get("id")]]  # biri bile yoksa hiçbiri silinmez
     yedekle(f"silme-oncesi-{an()}")
-    b.execute(f"DELETE FROM {v['tur']} WHERE id=?", (s["id"],))
-    return s["id"]
+    b.executemany(f"DELETE FROM {v['tur']} WHERE id=?", [(i,) for i in idler])
+    return idler[0]
 
 
 def excel_oku(govde):
@@ -456,7 +483,7 @@ def yedekten_don(govde):
         gecici.unlink(missing_ok=True)
 
 
-KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "sil": sil}
+KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "personel": personel_kaydet, "sil": sil}
 SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"),
          "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
 

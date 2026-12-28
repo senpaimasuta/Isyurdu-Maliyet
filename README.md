@@ -1,12 +1,13 @@
 # İşyurdu Maliyet
 
-Ceza infaz kurumu işyurdu atölyelerinin aylık maliyetini hesaplayan Windows programı. Sürüm 1.9.
+Ceza infaz kurumu işyurdu atölyelerinin aylık maliyetini hesaplayan Windows programı. Sürüm 2.0.
 
 - Atölye ve ürün çizelgesi: malzeme, ücret, SGK ve diğer giderler, birim maliyet, KDV'siz satış, kâr ya da zarar
 - Atölye giderlerini ürünlere dağıtma ve sıfırlama
 - Maliyet pusulası çıktısı (Ek-37 ve Ek-38)
 - Excel (.xlsx, .xls) ve LibreOffice (.ods) pusulalarından veri alma; her atölyeyi ayrı Excel'e dökme ve geri alma
 - UYAP'tan inen tek ürünlük maliyet pusulalarını atölyeye ürün olarak ekleme
+- Ürünleri seçip topluca silme ya da yazdırma, personel listesinden imza seçme
 - Yeni ay açma, ay silme, yedek alma ve yedekten dönme
 
 ## Kullanım

@@ -339,6 +339,29 @@ class Sunucu(unittest.TestCase):
         self.assertIn("Excel'den al", self.iste(f"/api/urunbak?id={a}", ornek_excel())["hata"])
         self.iste("/api/sil", {"tur": "donem", "id": d})
 
+    def test_toplu_silme_ve_personel(self):
+        d = self.iste("/api/donem", {"ay": "2027-04"})["id"]
+        a = self.iste("/api/atolye", {"donem_id": d, "ad": "TOPLU", "tur": "mal", "sef": "Örnek KİŞİ"})["id"]
+        ids = [self.iste("/api/pusula", {"atolye_id": a, "urun": u, "kdv": 1})["id"] for u in "ABC"]
+        kalan = lambda: [p["urun"] for x in self.iste(f"/api/donem?id={d}")["atolyeler"] for p in x["pusulalar"]]
+        self.assertIn("bulunamadı", self.iste("/api/sil", {"tur": "pusula", "idler": [ids[0], 99999]})["hata"])
+        self.assertEqual(kalan(), ["A", "B", "C"])
+        self.iste("/api/sil", {"tur": "pusula", "idler": [ids[0], ids[2]]})
+        self.assertEqual(kalan(), ["B"])
+        durum = lambda: self.iste("/api/durum")
+        self.iste("/api/ayar", {"mudur": "Deneme MÜDÜR", "tasinir": "Deneme TAŞINIR"})
+        ilk = durum()["personel"]  # liste yazılmadan önce kayıtlardaki imza sahipleri gelir
+        self.assertEqual((ilk[0], {"ad": "Örnek KİŞİ", "gorev": "Atölye Şefi"} in ilk), ({"ad": "Deneme MÜDÜR", "gorev": "İşyurdu Müdürü"}, True))
+        self.iste("/api/personel", {"liste": [{"ad": " Yeni  KİŞİ ", "gorev": "Memur"}]})
+        self.assertEqual(durum()["personel"], [{"ad": "Yeni KİŞİ", "gorev": "Memur"}])
+        self.assertIn("zaten var", self.iste("/api/personel", {"liste": [{"ad": "ali"}, {"ad": "ALİ"}]})["hata"])
+        self.assertIn("boş olamaz", self.iste("/api/personel", {"liste": [{"ad": " "}]})["hata"])
+        self.iste("/api/ayar", {"mudur": "Başka MÜDÜR"})  # yalnız gönderilen imza değişir
+        self.assertEqual((durum()["ayar"]["mudur"], durum()["ayar"]["tasinir"], "personel" in durum()["ayar"]), ("Başka MÜDÜR", "Deneme TAŞINIR", False))
+        self.iste("/api/personel", {"liste": []})
+        self.assertEqual(durum()["personel"], [])
+        self.iste("/api/sil", {"tur": "donem", "id": d})
+
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []
         yer.mkdir()

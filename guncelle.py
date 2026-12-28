@@ -19,6 +19,11 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.0", "tarih": "28.12.2026", "notlar": [
+        "Ürün çizelgesinde kutucukla ürün seçilir; seçilenler topluca silinir ya da pusulaları yazdırılır.",
+        "Personel sayfası eklendi. İmza bölümlerindeki adlar bu listeden seçilir, pusula yazdırma ekranında da değiştirilebilir.",
+        "Maliyet pusulasında Cilt yerine ayın numarası yazar; cilt, sıra no ve sipariş fişi no başlığın karşısına indi.",
+        "Pusuladaki BEYAN satırının üstüne miktar, birim, birim fiyatı ve tutar başlıkları geldi."]},
     {"surum": "1.9", "tarih": "28.12.2026", "notlar": [
         "Atölyelere “Excel'den ürün ekle” geldi: UYAP'tan inen ürün dosyaları (.xls, .ods, .xlsx) tek tek ya da topluca alınır.",
         "Ürün atölyede varsa malzemesi, miktarı ve satış fiyatı yenilenir; ücret, SGK ve öbür giderler yerinde kalır.",

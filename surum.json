@@ -1,12 +1,11 @@
 {
- "surum": "1.9",
- "boyut": 10162416,
- "sha256": "e2a8e92ce223bb024909e94c39c92f5bb6616376048d8c6fcf8856a6282b0b3e",
+ "surum": "2.0",
+ "boyut": 10165224,
+ "sha256": "9c8a0ca89e832dec8f2946613fd8082430c20a8ff624e255ac2c24819cea9f36",
  "yenilikler": [
-  "Atölyelere “Excel'den ürün ekle” geldi: UYAP'tan inen ürün dosyaları (.xls, .ods, .xlsx) tek tek ya da topluca alınır.",
-  "Ürün atölyede varsa malzemesi, miktarı ve satış fiyatı yenilenir; ücret, SGK ve öbür giderler yerinde kalır.",
-  "Program tam ekran açılır. Sağ üstte Küçült, Tam ekrandan çık ve Kapat düğmeleri var.",
-  "Yeni sürüm çıkınca program açılışta haber verir ve indirmeyi önerir.",
-  "Güncelleme notları sayfası eklendi."
+  "Ürün çizelgesinde kutucukla ürün seçilir; seçilenler topluca silinir ya da pusulaları yazdırılır.",
+  "Personel sayfası eklendi. İmza bölümlerindeki adlar bu listeden seçilir, pusula yazdırma ekranında da değiştirilebilir.",
+  "Maliyet pusulasında Cilt yerine ayın numarası yazar; cilt, sıra no ve sipariş fişi no başlığın karşısına indi.",
+  "Pusuladaki BEYAN satırının üstüne miktar, birim, birim fiyatı ve tutar başlıkları geldi."
  ]
 }
