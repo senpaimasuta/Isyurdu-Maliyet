@@ -211,7 +211,8 @@ function sonucCiz() {
     <tr><td>Satış tutarı</td><td class="r">${tl(h.satis)}</td></tr><tr><td>KDV'siz satış</td><td class="r">${tl(h.kdvsiz)}</td></tr>
     ${h.eksik ? "" : `<tr class="kalin"><td>${h.kar < -0.005 ? "Zarar" : "Kâr"}</td><td class="r ${renk(h.kar)}">${tl(h.kar)}</td></tr>`}</tbody></table>
     ${h.eksik ? '<p class="uyari">Satış var, maliyet yazılmamış. Bu ürün atölye toplamına katılmıyor.</p>' : ""}${h.miktarsiz ? '<p class="uyari">Miktar yazılmadığı için birim maliyet hesaplanamıyor.</p>' : ""}
-    ${h.birim && h.amortismanFarki > 0.004 ? `<p style="margin:12px 0 8px">Birim maliyet tam kuruş değil. ${tl(h.yuvarlak)} TL olması için amortismana ${tl(h.amortismanFarki)} TL eklenmeli.</p><button data-is="amortisman">Amortismana ekle</button>` : ""}
+    ${!h.birim ? "" : `<h3 style="margin:14px 0 4px">Amortisman</h3>${h.amortismanFarki > 0.004 ? `<p style="margin:0 0 8px">Birim maliyet tam kuruş değil. ${tl(h.yuvarlak)} TL olması için amortismana <b>${tl(h.amortismanFarki)} TL</b> eklenmeli${t.giderler.amortisman ? `; amortisman ${tl(h.amortismanYeni)} TL olur` : ""}.</p><button data-is="amortisman">Amortismana ekle</button>`
+      : `<p style="margin:0">Birim maliyet ${tl(h.yuvarlak)} TL, tam kuruş. ${t.giderler.amortisman ? `Yazılı amortisman <b>${tl(t.giderler.amortisman)} TL</b>, ekleme gerekmiyor.` : "Amortisman eklemek gerekmiyor."}</p>`}`}
     ${oneri ? `<label class="alan" style="margin-top:14px">Maliyetin üzerine istenen kâr (%)<input id="hedef-kar" type="number" min="0" value="${hedefKar}"></label><p style="margin-top:6px">Satış fiyatı <b style="color:var(--baslik)">${tl(oneri)} TL</b> olmalı (KDV ${a.fiyatKdvli ? "dahil" : "hariç"}).</p>` : ""}`;
   if (odak) { const e = $("#hedef-kar"); e?.focus(); }
   const g = $("#hedef-kar");
