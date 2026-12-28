@@ -103,6 +103,7 @@ dialog { border: 1px solid var(--cizgi-koyu); border-radius: 12px; padding: 22px
 dialog::backdrop { background: #020617b0; }
 dialog form { display: grid; gap: 14px; }
 dialog ul { margin: 0; padding-left: 18px; }
+dialog progress { width: 100%; }
 dialog .dugmeler { justify-content: flex-end; }
 #bildirim { position: fixed; bottom: 20px; right: 20px; z-index: 100; max-width: 400px; padding: 11px 16px; border-radius: 8px; font-weight: 500; background: #065f46; color: #fff; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #bildirim.hatali { background: #9f1239; } #bildirim.acik { opacity: 1; }
