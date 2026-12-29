@@ -35,7 +35,7 @@ function bildir(m, hatali) {
 const dene = f => async (...a) => { try { return await f(...a); } catch (e) { bildir(e.message, true); } };
 
 async function yukle(donemId) {
-  DP = DK = null;
+  DP = DK = AM = GM = null;
   genel = await api("durum");
   const id = [donemId, ay?.id, Number(localStorage.maliyetAy)].find(i => genel.donemler.some(d => d.id === i)) || genel.donemler[0]?.id;
   ay = id ? await api("donem?id=" + id) : null;
@@ -341,6 +341,8 @@ function ciz() {
   else if (s === "personel") v = personelSayfa();
   else if (s === "depo") v = depoSayfa();
   else if (s === "dokum") v = dokumSayfa();
+  else if (s === "amortisman") v = amortismanSayfa();
+  else if (s === "gonderim") v = gonderimSayfa();
   else if (!ay || !ay.atolyeler.length && !s) v = ["İşyurdu Maliyet", ay?.ad || "", `<section class="kart bos"><h2>${ay ? "Bu ayda atölye yok" : "Henüz kayıt yok"}</h2><p>Maliyet pusulası dosyalarınızı (Excel ya da LibreOffice) seçin ya da ayı elle doldurun.</p><div class="dugmeler"><button class="birincil" data-is="excel-sec">Dosya seç</button>${ay ? '<button data-is="atolye-ekle">Atölye ekle</button>' : '<button data-is="yeni-ay">Boş ay aç</button>'}</div></section>`];
   else if (s === "a") v = atolyeSayfa(n);
   else if (s === "p") v = pusulaSayfa(n);
@@ -352,7 +354,7 @@ function ciz() {
   $("#baslik").innerHTML = v[0]; $("#altbaslik").innerHTML = v[1]; $("#sayfa").innerHTML = v[2];
   const ust = s === "p" || s === "c" ? pusulaBul(n)[0]?.id : s === "a" || s === "ca" ? n : s === "cs" ? pusulaBul(parseInt(id))[0]?.id : null;
   const bag = (url, ad, secili, ek = "") => `<a href="${url}"${secili ? ' aria-current="page"' : ""}><span>${ad}</span>${ek}</a>`;
-  $("#menu").innerHTML = bag("#/", "Genel Bakış", !s) + (ay ? `<p class="buyuk">ATÖLYELER</p>` + ay.atolyeler.map(a => bag("#/a/" + a.id, kac(kisaAd(a.ad)), a.id === ust)).join("") + `<p>Araçlar</p>` + bag("#/malzeme", "Malzemeler", s === "malzeme") : "") + bag("#/depo", "Depo", s === "depo") + bag("#/dokum", "Depo dökümü", s === "dokum") + bag("#/personel", "Personel", s === "personel") + bag("#/ayar", "Dosyalar ve ayarlar", s === "ayar") + bag("#/notlar", "Güncelleme notları", s === "notlar");
+  $("#menu").innerHTML = bag("#/", "Genel Bakış", !s) + (ay ? `<p class="buyuk">ATÖLYELER</p>` + ay.atolyeler.map(a => bag("#/a/" + a.id, kac(kisaAd(a.ad)), a.id === ust)).join("") : "") + `<p>Takip</p>` + bag("#/amortisman", "Amortisman takibi", s === "amortisman") + bag("#/gonderim", "Gönderim takibi", s === "gonderim") + `<p>Araçlar</p>` + (ay ? bag("#/malzeme", "Malzemeler", s === "malzeme") : "") + bag("#/depo", "Depo", s === "depo") + bag("#/dokum", "Depo dökümü", s === "dokum") + bag("#/personel", "Personel", s === "personel") + bag("#/ayar", "Dosyalar ve ayarlar", s === "ayar") + bag("#/notlar", "Güncelleme notları", s === "notlar");
   $("#ay-sil").hidden = !ay;
   $("#surum").textContent = "Sürüm " + genel.surum;
   $("#tema").textContent = document.documentElement.dataset.tema === "acik" ? "Koyu görünüm" : "Açık görünüm";
@@ -380,6 +382,7 @@ async function dagitimYaz(degistir) {
   await yenile();
 }
 const ISLER = {
+  ...TAKIP_ISLER,
   "yazdir": () => print(),
   "secim-birak": () => { secili.clear(); ciz(); },
   "secili-yazdir": () => { location.hash = "#/cs/" + [...secili].join(","); },
@@ -547,6 +550,8 @@ document.addEventListener("change", dene(async e => {
     const k = taslak.kalemler[e.target.dataset.m.split(".")[1]], d = genel.depo.find(x => x.ad === e.target.value);
     if (d && !k.fiyat && !k.birim) { k.birim = KISA[d.birim] || d.birim; k.fiyat = d.fiyat; for (const x of ["birim", "fiyat"]) { const g = $(`[data-m="${e.target.dataset.m.replace("ad", x)}"], [data-s="${e.target.dataset.m.replace("ad", x)}"]`); g.value = x === "fiyat" ? paraYaz(k.fiyat) : k.birim; } sonucCiz(); }
   }
+  if (e.target.dataset.takip) return takipDegis(e);
+  if (e.target.dataset.verilen != null) { const x = sayiOku(e.target.value); if (Number.isNaN(x)) throw Error("Okunamayan tutar kaydedilmedi."); await verilenYaz({ [e.target.dataset.verilen]: H.kurus(x) }); return bildir("Kaydedildi."); }
   if (e.target.id === "depo-bas") { try { await api("depoayar", { baslangic: e.target.value }); } finally { await yenile(); } return bildir("Düşüm başlangıcı değişti."); }
   if (e.target.dataset.dokum) { { const k = e.target.dataset.dokum; DS[k] = e.target.value; if (DS.ilk > DS.son) DS[k === "ilk" ? "son" : "ilk"] = DS[k]; } DK = null; return ciz(); }
   if (kisi) {
@@ -558,7 +563,7 @@ document.addEventListener("change", dene(async e => {
 document.addEventListener("input", e => {
   const { s, m } = e.target.dataset;
   if (e.target.dataset.tablo) { const q = e.target.value.toLocaleLowerCase("tr"); document.querySelectorAll(`#${e.target.dataset.tablo} tbody tr`).forEach(r => r.hidden = !r.textContent.toLocaleLowerCase("tr").includes(q)); }
-  if (e.target.dataset.hedef) e.target.classList.toggle("hatali", Number.isNaN(sayiOku(e.target.value)));
+  if (e.target.dataset.hedef || e.target.dataset.verilen) e.target.classList.toggle("hatali", Number.isNaN(sayiOku(e.target.value)));
   if (!taslak || !s && !m) return;
   if (s) { const x = sayiOku(e.target.value); e.target.classList.toggle("hatali", Number.isNaN(x)); if (Number.isNaN(x)) return kirlet(); koy(s, x); } else koy(m, e.target.value);
   kirlet(); sonucCiz();
@@ -571,7 +576,7 @@ $("#donem").onchange = dene(async e => {
   if (kirli && !confirm("Kaydedilmemiş değişiklikler silinsin mi?")) return e.target.value = ay.id;
   kirli = false; taslak = null; await yukle(id);
   const a = ad && ay.atolyeler.find(x => x.ad === ad); // aynı atölyenin öbür ayına geçer
-  if (location.hash.length > 2 && !/malzeme|ayar|notlar|personel|depo|dokum/.test(location.hash)) history.replaceState(null, "", a ? "#/a/" + a.id : "#/");
+  if (location.hash.length > 2 && !/malzeme|ayar|notlar|personel|depo|dokum|amortisman|gonderim/.test(location.hash)) history.replaceState(null, "", a ? "#/a/" + a.id : "#/");
   ciz();
 });
 let onceki = location.hash;

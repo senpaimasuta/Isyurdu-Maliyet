@@ -72,6 +72,8 @@ td a { font-weight: 600; text-decoration: none; } td a:hover { text-decoration: 
 td small { display: block; color: var(--soluk); font-size: 12px; }
 tfoot td { font-weight: 700; color: var(--baslik); border-top: 2px solid var(--cizgi-koyu); border-bottom: 0; }
 .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sik { font-size: 12px; } .sik th, .sik td { padding: 5px 6px; } .sik th.r { white-space: normal; } .sik thead a { color: inherit; }
+.grup th { padding-top: 14px; color: var(--baslik); } .grup tr:hover { background: none; } .kalan td { font-weight: 600; } .ara td { font-weight: 600; color: var(--baslik); }
 .sessiz td, .sessiz td a { color: var(--soluk); font-weight: 400; }
 
 input:not([type=checkbox], [type=file]), select { font: inherit; color: var(--baslik); width: 100%; min-width: 0; border: 1px solid var(--cizgi-koyu); border-radius: 8px; padding: 7px 10px; background: var(--girdi); }
@@ -139,5 +141,6 @@ dialog .dugmeler { justify-content: flex-end; }
   .kart { border: 0; padding: 0 0 14px; } .kaydir { overflow: visible; margin: 0; padding: 0; }
   table { font-size: 10.5px; } td, th { padding: 4px 5px; } tr { break-inside: avoid; } tfoot { display: table-row-group; } .kart > h2 { margin: 6px 0; break-after: avoid; } .uyari { margin: 0 0 8px; }
   .evrak { page: dik; zoom: var(--olcek, 1); width: auto; margin: 0; padding: 0 1px; break-after: page; } .evrak:last-child { break-after: auto; }
+  .sik { font-size: 9.5px; } .sik td, .sik th { padding: 2.5px 3px; } .grup { break-inside: avoid; } .grup th { padding-top: 7px; } td a, th a { color: inherit !important; text-decoration: none; } .sutunlu { columns: 3; } .giris input { border: 0 !important; padding: 0 !important; background: none !important; }
   * { print-color-adjust: exact; }
 }
