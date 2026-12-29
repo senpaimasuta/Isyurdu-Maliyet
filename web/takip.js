@@ -103,47 +103,60 @@ async function verilenYaz(tutarlar) {
 }
 
 // ---------- gönderim ----------
-// Tek liste: bir yere bir ayda giden ürünler ile o ayın faturası aynı satırdadır.
-const URETIM = "=uretim"; // bu yer adı yerine üretilen adetler açılır
+// Tek liste: her satır bir kayıttır, birlikte giden ürünler ile faturası bir arada durur, birlikte düzenlenir ve silinir.
+const URETIM = "=uretim", URUNLER = "=urunler"; // yer adı yerine üretilen adetler ya da ürün listesi açılır
 const kucukHarf = s => s.toLocaleLowerCase("tr").replace(/\s+/g, " ").trim(), tr = (a, b) => a.localeCompare(b, "tr");
 const yerAnahtar = s => kucukHarf(kucukHarf(s).replace("(işyurdu)", "")); // "X AÇIK (İŞYURDU)" faturası, "X AÇIK" gönderimiyle aynı satıra gelir
 const aramaHali = s => kucukHarf(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i"); // "gomlek" yazınca GÖMLEK de bulunur
+const urunAd = u => u.replace(/\s*\((ERKEK|BAYAN)\)$/, ""); // erkek ve bayan ayrı girilir, ürün olarak birlikte gösterilir (takip.py'deki urun_adi ile aynı)
+const anahtar = k => k.grup || [yerAnahtar(k.yer), k.liste, k.ay].join("|"); // aynı kaydın satırları; dosyadan gelende yer, liste ve ay
+const kayitBul = a => GM.kayitlar.filter(k => k.tur !== "uretim" && anahtar(k) === a);
 const adetYaz = x => x ? sayiYaz(x) : "";
 const gmGetir = async () => { GM ||= await api("gonderim" + (GS.yil ? "?yil=" + GS.yil : "")); };
 const faturaTop = l => topla(l.filter(k => !k.iade).map(k => k.tutar));
 const ayAd = m => m ? AY_AD[m - 1] : "Ayı yazılmamış";
 const faturaGun = k => k.tarih ? tarihYaz(k.tarih) : k.ay ? `${AY_AD[k.ay - 1]} ${GM.yil}` : "Tarih yok";
-const urunler = liste => [...new Set(GM.kayitlar.filter(k => k.tur === "gonderim" && k.liste === liste).map(k => k.urun))].sort(tr);
+const urunler = liste => [...new Set(GM.kayitlar.filter(k => k.tur === "gonderim" && k.liste === liste).map(k => urunAd(k.urun)))].sort(tr);
 function faturadaki(k, adlar) { // "GÖMLEK, KETEN GÖMLEK.KRAVAT" gibi birleşik yazılmış ürünler
   let s = k.urun; const l = new Set();
   for (const u of [...adlar].sort((a, b) => b.length - a.length)) if (s.includes(u)) { l.add(u); s = s.replaceAll(u, " "); }
   return l;
 }
 function gmSatirlar() {
-  const [, liste, urun] = GS.sec.split("|"), q = aramaHali(GS.q), s = new Map(), adlar = urun ? urunler(liste) : [], anahtar = k => [yerAnahtar(k.yer), k.liste, k.ay].join("|"), uyar = k => !q || aramaHali(k.yer).includes(q) || aramaHali(k.urun).includes(q);
-  const yer = k => { const a = anahtar(k); if (!s.has(a)) s.set(a, { yer: k.yer, ay: k.ay, liste: k.liste, u: {}, adet: 0, f: [] }); return s.get(a); };
-  const acik = GM.kayitlar.filter(k => (!liste || k.liste === liste) && (!GS.ay || k.ay === Number(GS.ay)));
-  for (const k of acik) if (k.tur === "gonderim" && (!urun || k.urun === urun) && uyar(k)) { const y = yer(k); y.u[k.urun] = (y.u[k.urun] || 0) + k.adet; y.adet += k.adet; }
-  for (const k of acik) if (k.tur === "fatura" && (s.has(anahtar(k)) || (!urun || faturadaki(k, adlar).has(urun)) && uyar(k))) yer(k).f.push(k);
+  const [, liste, urun] = GS.sec.split("|"), q = aramaHali(GS.q), adlar = urun ? urunler(liste) : [], uyar = k => !q || aramaHali(k.yer).includes(q) || aramaHali(k.urun).includes(q), listede = k => !liste || k.liste === liste;
+  const acik = GM.kayitlar.filter(k => !GS.ay || k.ay === Number(GS.ay)), l = acik.filter(k => k.tur === "gonderim" && listede(k) && (!urun || urunAd(k.urun) === urun) && uyar(k)), giden = new Set(l.map(anahtar));
+  return kayitlaraAyir([...l, ...acik.filter(k => k.tur === "fatura" && (giden.has(anahtar(k)) || listede(k) && (!urun || faturadaki(k, adlar).has(urun)) && uyar(k)))]);
+}
+function kayitlaraAyir(l) { // [{k: anahtar, yer, ay, u: {ürün: adet}, adet, f: [faturalar]}]
+  const s = new Map();
+  for (const k of l) {
+    const a = anahtar(k); if (!s.has(a)) s.set(a, { k: a, yer: k.yer, ay: k.ay, u: {}, adet: 0, f: [] });
+    const y = s.get(a);
+    if (k.tur === "fatura") y.f.push(k); else { const u = urunAd(k.urun); y.u[u] = (y.u[u] || 0) + k.adet; y.adet += k.adet; }
+  }
   return [...s.values()].sort((x, y) => tr(yerAnahtar(x.yer), yerAnahtar(y.yer)) || (x.ay || 13) - (y.ay || 13));
 }
 const yerBag = ad => `<a href="#/gonderim/${encodeURIComponent(yerAnahtar(ad))}" title="Bu yerin bütün kayıtlarını aç">${kac(ad)}</a>`;
 const iadeEtiket = k => k.iade ? ' <span class="etiket k">İade</span>' : "";
+const urunYazi = y => y.adet || Object.keys(y.u).length ? Object.entries(y.u).map(([u, n]) => `${sayiYaz(n)} ${kac(u)}`).join(", ") : `<span class="soluk">Yalnız fatura: ${kac([...new Set(y.f.map(k => k.urun).filter(Boolean))].join(", ")) || "ürünü yazılmamış"}</span>`;
+function kayitTablosu(l, yerli) { // yerli: yer sütunu da olsun
+  return `<div class="kaydir"><table class="sik"><thead><tr>${yerli ? "<th>Yer</th>" : ""}<th>Ay</th><th>Gönderilen ürünler</th><th class="r">Adet</th><th>Fatura tarihi</th><th class="r">Fatura (TL)</th><th class="ekran"></th></tr></thead><tbody>
+      ${l.map(y => `<tr>${yerli ? `<td>${yerBag(y.yer)}</td>` : ""}<td>${ayAd(y.ay)}</td><td>${urunYazi(y)}</td><td class="r"><b>${adetYaz(y.adet)}</b></td>
+        <td>${y.f.map(k => `<div>${faturaGun(k)}${iadeEtiket(k)}</div>`).join("") || '<span class="soluk">Fatura yok</span>'}</td><td class="r">${y.f.map(k => `<div${k.iade ? ' class="eks"' : ""}>${tl(k.tutar)}</div>`).join("")}</td><td class="r ekran"><button class="kucuk" data-is="gm-duzenle" data-k="${kac(y.k)}" aria-label="${kac(y.yer)}, ${ayAd(y.ay)} kaydını düzenle">Düzenle</button></td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="${yerli ? 3 : 2}">Toplam</td><td class="r">${adetYaz(topla(l.map(y => y.adet)))}</td><td></td><td class="r">${tl(faturaTop(l.flatMap(y => y.f)))}</td><td class="ekran"></td></tr></tfoot></table></div>`;
+}
 function gmSonuc() {
-  const l = gmSatirlar(), f = l.flatMap(y => y.f), iade = topla(f.filter(k => k.iade).map(k => k.tutar)), urun = GS.sec.split("|")[2];
+  const l = gmSatirlar(), f = l.flatMap(y => y.f), iade = topla(f.filter(k => k.iade).map(k => k.tutar)), [, liste, urun] = GS.sec.split("|");
   return `<section class="kart sonuclar"><div><span>Gönderilen</span><b>${sayiYaz(topla(l.map(y => y.adet))) || 0} adet</b><small>${new Set(l.map(y => yerAnahtar(y.yer))).size} yer</small></div>
-      <div><span>Fatura toplamı</span><b>${tl(faturaTop(f))} TL</b><small>${f.length} fatura${iade ? `, ${tl(iade)} TL iade toplama katılmadı` : ""}${urun ? ". Faturada başka ürün de olabilir." : ""}</small></div></section>
-    <section class="kart">${l.length ? `<div class="kaydir"><table class="sik"><thead><tr><th>Yer</th><th>Ay</th><th>Gönderilen ürünler</th><th class="r">Adet</th><th>Fatura tarihi</th><th class="r">Fatura (TL)</th></tr></thead><tbody>
-      ${l.map(y => `<tr><td>${yerBag(y.yer)}</td><td>${ayAd(y.ay)}</td><td>${y.adet ? Object.entries(y.u).map(([u, n]) => `${sayiYaz(n)} ${kac(u)}`).join(", ") : `<span class="soluk">Yalnız fatura: ${kac([...new Set(y.f.map(k => k.urun).filter(Boolean))].join(", ")) || "ürünü yazılmamış"}</span>`}</td><td class="r"><b>${adetYaz(y.adet)}</b></td>
-        <td>${y.f.map(k => `<div><button class="baglanti" data-is="gm-duzenle" data-id="${k.id}" title="Faturanın tarihini ya da tutarını düzeltin">${faturaGun(k)}</button>${iadeEtiket(k)}</div>`).join("") || '<span class="soluk">Fatura yok</span>'}</td><td class="r">${y.f.map(k => `<div${k.iade ? ' class="eks"' : ""}>${tl(k.tutar)}</div>`).join("")}</td></tr>`).join("")}</tbody>
-      <tfoot><tr><td colspan="3">Toplam</td><td class="r">${adetYaz(topla(l.map(y => y.adet)))}</td><td></td><td class="r">${tl(faturaTop(f))}</td></tr></tfoot></table></div>` : "<p>Bu aramada kayıt yok.</p>"}</section>`;
+      <div><span>Fatura toplamı</span><b>${tl(faturaTop(f))} TL</b><small>${f.length} fatura${iade ? `, ${tl(iade)} TL iade toplama katılmadı` : ""}${urun || liste && f.some(k => k.grup) ? ". Faturada başka ürün de olabilir." : ""}</small></div></section>
+    <section class="kart">${l.length ? kayitTablosu(l, true) : "<p>Bu aramada kayıt yok.</p>"}</section>`;
 }
 const gmTazele = () => { $("#gm-sonuc").innerHTML = gmSonuc(); }; // yazarken yalnız sonuç değişsin, arama kutusu yerinde kalsın
 function gonderimSayfa() {
   if (!GM) return bekleyen("Gönderim takibi", gmGetir);
   const yol = takipYol();
-  if (yol) return gmYer(yol);
-  const dugmeler = `<button${GM.kayitlar.length ? "" : ' class="birincil"'} data-is="gm-al">Dosyadan yükle</button><button data-is="gm-ekle">Kayıt ekle</button>`, yil = secim("gm-yil", "Yıl", GM.yillar.map(y => [y, y]), GM.yil);
+  if (yol) return yol === URETIM ? gmUretim() : yol === URUNLER ? gmUrunListesi() : gmYer(yol);
+  const dugmeler = `<button${GM.kayitlar.length ? "" : ' class="birincil"'} data-is="gm-al">Dosyadan yükle</button><button data-is="gm-ekle">Kayıt ekle</button><a class="dugme" href="#/gonderim/${encodeURIComponent(URUNLER)}">Ürün listesi</a>`, yil = secim("gm-yil", "Yıl", GM.yillar.map(y => [y, y]), GM.yil);
   if (!GM.kayitlar.length) return ["Gönderim takibi", String(GM.yil), `${GM.yillar.length > 1 ? `<section class="kart"><div class="alanlar">${yil}</div></section>` : ""}<section class="kart bos"><h2>${GM.yil} yılında kayıt yok</h2><p>İstihkak, gömlek ve maket listelerinizi yükleyin; üçünü birlikte seçebilirsiniz (Excel ya da LibreOffice). Kayıtları elle de ekleyebilirsiniz.</p><div class="dugmeler">${dugmeler}</div></section>`];
   const [, liste, urun] = GS.sec.split("|");
   if (liste && !(urun ? urunler(liste).includes(urun) : GM.kayitlar.some(k => k.liste === liste))) GS.sec = "";
@@ -159,35 +172,101 @@ function gonderimSayfa() {
     ${GM.kurumlar.length ? `<details class="kart${gizle("kurum")}"${ac("kurum")} ontoggle="if (!GS.bas) GS.kurum = this.open"><summary>İstihkak gönderilmeyen ${kurum.length} kurum</summary><div class="sutunlu"><table class="sik"><tbody>${kurum.map((k, i) => `<tr><td style="width:46px">${i + 1}</td><td>${kac(k)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`];
 }
 function gmUrunler() { // seçili aya uyar; üretilen yalnız gömlek listesinde yazılır
-  const top = (tur, liste, u) => topla(GM.kayitlar.filter(k => k.tur === tur && k.liste === liste && k.urun === u && (!GS.ay || k.ay === Number(GS.ay))).map(k => k.adet));
-  const l = GM.listeler.flatMap(x => [...new Set(GM.kayitlar.filter(k => k.liste === x && k.tur !== "fatura").map(k => k.urun))].sort(tr).map(u => [u, x, top("gonderim", x, u), top("uretim", x, u)])).filter(x => x[2] || x[3]);
+  const top = (tur, liste, u) => topla(GM.kayitlar.filter(k => k.tur === tur && k.liste === liste && urunAd(k.urun) === u && (!GS.ay || k.ay === Number(GS.ay))).map(k => k.adet));
+  const l = GM.listeler.flatMap(x => [...new Set(GM.kayitlar.filter(k => k.liste === x && k.tur !== "fatura").map(k => urunAd(k.urun)))].sort(tr).map(u => [u, x, top("gonderim", x, u), top("uretim", x, u)])).filter(x => x[2] || x[3]);
   return `<div class="kaydir"><table class="sik"><thead><tr><th>Ürün</th><th>Liste</th><th class="r">Gönderilen</th><th class="r">Üretilen</th></tr></thead><tbody>${l.map(([u, x, g, r]) => `<tr><td><b>${kac(u)}</b></td><td>${x}</td><td class="r">${adetYaz(g)}</td><td class="r">${adetYaz(r)}</td></tr>`).join("")}</tbody></table></div><p class="ekran" style="margin-top:10px"><a href="#/gonderim/${encodeURIComponent(URETIM)}">Üretilen adetleri ay ay aç, düzelt</a></p>`;
 }
-function gmYer(yol) { // bir yerin (ya da üretimin) bütün kayıtları
-  const uretim = yol === URETIM, l = GM.kayitlar.filter(k => uretim ? k.tur === "uretim" : k.tur !== "uretim" && yerAnahtar(k.yer) === yol).sort((x, y) => (x.ay || 13) - (y.ay || 13) || tr(y.tur, x.tur)), ad = uretim ? "Üretilen adetler" : l.find(k => k.tur === "gonderim")?.yer || l[0]?.yer || yol, f = l.filter(k => k.tur === "fatura");
+function gmYer(yol) { // bir yerin bütün kayıtları
+  const h = GM.kayitlar.filter(k => k.tur !== "uretim" && yerAnahtar(k.yer) === yol), l = kayitlaraAyir(h), ad = h.find(k => k.tur === "gonderim")?.yer || h[0]?.yer || yol, f = l.flatMap(y => y.f);
   return [kac(ad), `Gönderim takibi, ${GM.yil}`, `<h2 class="sadece-cikti">${kac(ad)}, ${GM.yil}</h2>
-    <section class="kart sonuclar"><div><span>${uretim ? "Üretilen" : "Gönderilen"}</span><b>${sayiYaz(topla(l.map(k => k.adet))) || 0} adet</b></div>${uretim ? "" : `<div><span>Fatura toplamı</span><b>${tl(faturaTop(f))} TL</b><small>${f.length} fatura</small></div>`}</section>
-    <section class="kart"><div class="ust"><h2>${l.length} kayıt</h2><div class="dugmeler ekran"><button data-is="gm-ekle" data-yer="${uretim ? "" : kac(ad)}" data-tur="${uretim ? "uretim" : ""}">Kayıt ekle</button><button data-is="yazdir">Yazdır</button></div></div>
-      ${l.length ? `<div class="kaydir"><table><thead><tr><th>Tarih</th>${uretim ? "" : "<th>Kayıt</th>"}<th>Ürün</th><th class="r">Adet</th>${uretim ? "" : '<th class="r">Fatura (TL)</th>'}<th class="ekran"></th></tr></thead><tbody>${l.map(k => `<tr><td>${k.tur === "fatura" ? faturaGun(k) : ayAd(k.ay)}</td>${uretim ? "" : `<td>${k.tur === "fatura" ? "Fatura" : "Gönderim"}${iadeEtiket(k)}</td>`}<td>${kac(k.urun)}</td><td class="r">${adetYaz(k.adet)}</td>${uretim ? "" : `<td class="r${k.iade ? " eks" : ""}">${paraYaz(k.tutar)}</td>`}<td class="r ekran"><button class="kucuk" data-is="gm-duzenle" data-id="${k.id}">Düzenle</button></td></tr>`).join("")}</tbody></table></div>` : "<p>Kayıt yok.</p>"}</section>`];
+    <section class="kart sonuclar"><div><span>Gönderilen</span><b>${sayiYaz(topla(l.map(y => y.adet))) || 0} adet</b></div><div><span>Fatura toplamı</span><b>${tl(faturaTop(f))} TL</b><small>${f.length} fatura</small></div></section>
+    <section class="kart"><div class="ust"><h2>${l.length} kayıt</h2><div class="dugmeler ekran"><button data-is="gm-ekle" data-yer="${kac(ad)}">Kayıt ekle</button><button data-is="yazdir">Yazdır</button></div></div>${l.length ? kayitTablosu(l) : "<p>Kayıt yok.</p>"}</section>`];
 }
-// Yeni kayıtta ürün ve faturası birlikte yazılır; düzeltirken yalnız o kaydın alanları görünür.
-function gmPenceresi(x, yer = "", uretim = x?.tur === "uretim") {
-  const tek = a => [...new Set(GM.kayitlar.map(k => k[a]).filter(Boolean))].sort(tr), [, secLi, secUr = ""] = GS.sec.split("|"), mal = !x || x.tur !== "fatura", fatura = !uretim && (!x || x.tur === "fatura");
-  const liste = x?.liste || GM.kayitlar.find(k => yer && k.yer === yer)?.liste || secLi || (uretim ? "Gömlek" : GM.listeler[0]);
-  pencere(x ? "Kaydı düzenle" : uretim ? "Üretilen adet ekle" : "Kayıt ekle", `${uretim ? "" : alan("yer", "Gönderilen yer", x?.yer ?? yer, 'required list="gm-yerler" maxlength="200"')}
-    <div class="alanlar"><label class="alan">Liste<select name="liste">${secenek(GM.listeler.map(l => [l, l]), liste)}</select></label><label class="alan">Ay<select name="ay">${secenek([...aylar(), [0, "Yazılmadı"]], x ? x.ay : GS.ay || (ay ? Number(ay.ay.slice(5)) : new Date().getMonth() + 1))}</select></label></div>
-    <div class="alanlar">${alan("urun", "Ürün", x?.urun ?? secUr, 'list="gm-urunler" maxlength="200"')}${mal ? alan("adet", "Adet", sayiYaz(x?.adet), 'inputmode="decimal"') : ""}</div>
-    ${fatura ? `<div class="alanlar">${alan("tutar", "Fatura tutarı (TL)", paraYaz(x?.tutar), `inputmode="decimal"${x ? "" : ' placeholder="Fatura yoksa boş"'}`)}${alan("tarih", "Fatura tarihi", x?.tarih, 'type="date" min="2000-01-01" max="2100-12-31"')}</div>${x ? `<label><input type="checkbox" name="iade"${x.iade ? " checked" : ""}> Bu fatura iade edildi</label>` : ""}` : ""}
-    <datalist id="gm-yerler">${[...new Set([...tek("yer"), ...GM.kurumlar])].map(a => `<option value="${kac(a)}">`).join("")}</datalist><datalist id="gm-urunler">${tek("urun").map(a => `<option value="${kac(a)}">`).join("")}</datalist>
-    ${x ? `<p><button type="button" class="kucuk tehlike" data-is="gm-sil" data-id="${x.id}">Bu kaydı sil</button></p>` : ""}`, x ? "Kaydet" : "Ekle", async f => {
-      const adet = sayiOku(f.adet || ""), tutar = sayiOku(f.tutar || ""), ortak = { yil: GM.yil, liste: f.liste, ay: Number(f.ay), yer: f.yer || "", urun: f.urun };
-      if (Number.isNaN(adet + tutar)) throw Error("Adet ya da tutar okunamadı.");
-      if (!x && !adet && !tutar) throw Error(uretim ? "Adet yazılmalı." : "Adet ya da fatura tutarı yazılmalı.");
-      if (adet && !f.urun.trim()) throw Error("Ürün yazılmalı.");
-      if (!x && f.tarih && !tutar) throw Error("Fatura tarihi yazıldı, tutarı da yazın.");
-      if (x ? mal : adet) await api("gonderim", { ...ortak, id: x?.id, tur: uretim ? "uretim" : "gonderim", adet, tutar: 0 });
-      if (x ? !mal : tutar) await api("gonderim", { ...ortak, id: x?.id, tur: "fatura", adet: 0, tutar, tarih: f.tarih, iade: !!f.iade });
-      await yenile(); bildir(x ? "Kaydedildi." : "Kayıt eklendi."); });
+function gmUretim() {
+  const l = GM.kayitlar.filter(k => k.tur === "uretim").sort((x, y) => (x.ay || 13) - (y.ay || 13));
+  return ["Üretilen adetler", `Gönderim takibi, ${GM.yil}`, `<h2 class="sadece-cikti">Üretilen adetler, ${GM.yil}</h2>
+    <section class="kart"><div class="ust"><h2>Toplam ${sayiYaz(topla(l.map(k => k.adet))) || 0} adet</h2><div class="dugmeler ekran"><button data-is="gm-uretim">Üretim ekle</button><button data-is="yazdir">Yazdır</button></div></div>
+      ${l.length ? `<div class="kaydir"><table><thead><tr><th>Ay</th><th>Ürün</th><th class="r">Adet</th><th class="ekran"></th></tr></thead><tbody>${l.map(k => `<tr><td>${ayAd(k.ay)}</td><td>${kac(k.urun)}</td><td class="r">${adetYaz(k.adet)}</td><td class="r ekran"><button class="kucuk" data-is="gm-uretim" data-id="${k.id}">Düzenle</button></td></tr>`).join("")}</tbody></table></div>` : "<p>Kayıt yok.</p>"}</section>`];
+}
+const listeUrunleri = liste => GM.urunler.filter(u => u.liste === liste).sort((x, y) => tr(x.ad, y.ad));
+function gmUrunListesi() { // kayıt eklerken seçilen ürünler
+  const giden = u => topla(GM.kayitlar.filter(k => k.tur === "gonderim" && k.liste === u.liste && kucukHarf(urunAd(k.urun)) === kucukHarf(u.ad)).map(k => k.adet));
+  return ["Ürün listesi", "Gönderim takibi", `<section class="kart"><div class="ust"><h2>${GM.urunler.length} ürün</h2><div class="dugmeler ekran"><button class="birincil" data-is="gm-urun-ekle">Ürün ekle</button><button data-is="yazdir">Yazdır</button></div></div><p class="ekran">Kayıt eklerken ürünler buradan seçilir. Listeden çıkarılan ürünün eski kayıtları silinmez.</p>
+    <div class="kaydir"><table><thead><tr><th>Ürün</th><th class="r">${GM.yil} yılında gönderilen</th><th class="ekran"></th></tr></thead>${GM.listeler.map(l => [l, listeUrunleri(l)]).filter(x => x[1].length).map(([l, x]) => `<tbody class="grup"><tr><th colspan="3" scope="rowgroup">${l}</th></tr>${x.map(u => `<tr><td><b>${kac(u.ad)}</b>${u.cins ? "<small>Kayıtta erkek ve bayan ayrı yazılır</small>" : ""}</td><td class="r">${adetYaz(giden(u))}</td><td class="r ekran"><button class="kucuk tehlike" data-is="gm-urun-sil" data-liste="${kac(u.liste)}" data-ad="${kac(u.ad)}" aria-label="${kac(u.ad)} ürününü listeden çıkar">Listeden çıkar</button></td></tr>`).join("")}</tbody>`).join("")}</table></div></section>`];
+}
+const listeSec = (secili, ek = 'name="liste"') => `<label class="alan">Hangi listede<select ${ek}>${secenek(GM.listeler.map(l => [l, l]), secili)}</select></label>`;
+
+// ---------- gönderim kaydı penceresi ----------
+// x: { urun: "liste|ürün", adet, erkek, bayan, id: { adet, erkek, bayan } }. Pantolon ve gocukta erkek ile bayan adedi ayrı kutudadır.
+const CINS = { adet: "", erkek: " (ERKEK)", bayan: " (BAYAN)" };
+function urunSatiri(x = {}) {
+  const varMi = !x.urun || GM.urunler.some(u => `${u.liste}|${u.ad}` === x.urun), kutu = (k, etiket) => `<label class="alan" data-kutu="${k}">${etiket}<input inputmode="decimal" data-id="${x.id?.[k] || ""}" value="${sayiYaz(x[k])}"></label>`;
+  return `<div class="gm-satir"><label class="alan urun">Ürün<select onchange="satirAyarla(this.closest('.gm-satir'))"><option value="">Seçin</option>${varMi ? "" : `<option value="${kac(x.urun)}" selected>${kac(x.urun.split("|")[1])}</option>`}${GM.listeler.map(l => [l, listeUrunleri(l)]).filter(y => y[1].length).map(([l, y]) => `<optgroup label="${l}">${secenek(y.map(u => [`${l}|${u.ad}`, u.ad]), x.urun)}</optgroup>`).join("")}<option value="+">+ Listede olmayan ürün</option></select></label>
+    ${kutu("adet", "Adet")}${kutu("erkek", "Erkek")}${kutu("bayan", "Bayan")}<button type="button" class="kucuk tehlike" data-is="gm-satir-sil" aria-label="Bu ürün satırını sil">Sil</button>
+    <div class="alanlar yeni" hidden><label class="alan">Yeni ürünün adı<input class="yeni-ad" maxlength="200"></label>${listeSec("", 'class="yeni-liste"')}</div></div>`;
+}
+function satirAyarla(s) { // seçilen ürüne göre tek adet ya da erkek ve bayan kutuları
+  const v = s.querySelector("select").value, kutu = k => s.querySelector(`[data-kutu=${k}]`), u = GM.urunler.find(u => `${u.liste}|${u.ad}` === v), cins = u ? u.cins : v !== "" && v !== "+" && ["erkek", "bayan"].some(k => kutu(k).querySelector("input").dataset.id); // listeden çıkarılmış ürünün eski kaydı da açılabilsin
+  if (cins && !kutu("adet").querySelector("input").dataset.id) kutu("adet").querySelector("input").value = "";
+  kutu("adet").hidden = cins && !kutu("adet").querySelector("input").value; kutu("erkek").hidden = kutu("bayan").hidden = !cins; s.querySelector(".yeni").hidden = v !== "+";
+}
+const faturaSatiri = k => `<div class="gm-fatura" data-id="${k?.id || ""}"><div class="alanlar"><label class="alan">Fatura tutarı (TL)<input class="tutar" inputmode="decimal" value="${paraYaz(k?.tutar)}" placeholder="Fatura yoksa boş"></label><label class="alan">Fatura tarihi<input class="tarih" type="date" min="2000-01-01" max="2100-12-31" value="${k?.tarih || ""}"></label></div>${k ? `<label><input type="checkbox" class="iade"${k.iade ? " checked" : ""}> Bu fatura iade edildi</label>` : ""}</div>`;
+function satirlaraAyir(l) { // kayıttaki "PANTOLON (ERKEK)" ile "PANTOLON (BAYAN)" aynı satıra gelir
+  const s = [];
+  for (const k of l) {
+    const urun = `${k.liste}|${urunAd(k.urun)}`, kutu = Object.keys(CINS).find(c => CINS[c] && k.urun.endsWith(CINS[c])) || "adet";
+    let x = s.find(y => y.urun === urun && !y.id[kutu]); if (!x) s.push(x = { urun, id: {} });
+    x[kutu] = k.adet; x.id[kutu] = k.id;
+  }
+  return s;
+}
+function gmPenceresi(a, yer = "") { // a: düzenlenecek kaydın anahtarı
+  const l = a ? kayitBul(a) : [], mal = l.filter(k => k.tur === "gonderim"), fat = l.filter(k => k.tur === "fatura"), yerler = [...new Set([...GM.kayitlar.map(k => k.yer).filter(Boolean).sort(tr), ...GM.kurumlar])], eskiYer = (mal[0] || fat[0])?.yer, eskiAd = [...new Set(mal.map(k => urunAd(k.urun)))].join(", "), [, secLi, secUr] = GS.sec.split("|");
+  pencere(a ? "Kaydı düzenle" : "Kayıt ekle", `<div class="alanlar iki">${alan("yer", "Gönderilen yer", eskiYer ?? yer, 'required list="gm-yerler" maxlength="200"')}<label class="alan">Ay<select name="ay">${secenek([...aylar(), [0, "Yazılmadı"]], a ? l[0].ay : GS.ay || (ay ? Number(ay.ay.slice(5)) : new Date().getMonth() + 1))}</select></label></div>
+    <datalist id="gm-yerler">${yerler.map(y => `<option value="${kac(y)}">`).join("")}</datalist>
+    <div id="gm-urunler">${(mal.length ? satirlaraAyir(mal) : [{ urun: !a && secUr ? `${secLi}|${secUr}` : "" }]).map(urunSatiri).join("")}</div><div><button type="button" class="kucuk" data-is="gm-satir-ekle">+ Ürün satırı ekle</button></div>
+    <div id="gm-faturalar">${(fat.length ? fat : [null]).map(k => faturaSatiri(k)).join("")}</div><div><button type="button" class="kucuk" data-is="gm-fatura-ekle">+ Başka fatura ekle</button></div>
+    ${a ? `<p><button type="button" class="kucuk tehlike" data-is="gm-sil" data-k="${kac(a)}">Bu kaydı sil</button></p>` : ""}`, a ? "Kaydet" : "Ekle", async (f, form) => {
+      const adlar = [], yeniler = [], satirlar = [], yerOku = id => id && kucukHarf(f.yer) === kucukHarf(eskiYer) ? l.find(k => k.id === id).yer : f.yer; // yer değişmediyse faturadaki “(İŞYURDU)” gibi ekler kalır
+      const faturalar = [...form.querySelectorAll(".gm-fatura")].map(e => ({ id: Number(e.dataset.id) || undefined, tutar: sayiOku(e.querySelector(".tutar").value), tarih: e.querySelector(".tarih").value, iade: !!e.querySelector(".iade")?.checked }));
+      if (faturalar.some(x => Number.isNaN(x.tutar))) throw Error("Fatura tutarı okunamadı.");
+      if (faturalar.some(x => x.tarih && !x.tutar)) throw Error("Fatura tarihi yazıldı, tutarı da yazın.");
+      for (const s of form.querySelectorAll(".gm-satir")) {
+        let v = s.querySelector("select").value;
+        const kutular = [...s.querySelectorAll("[data-kutu]")].filter(e => !e.hidden).map(e => { const g = e.querySelector("input"); return { ek: CINS[e.dataset.kutu], id: Number(g.dataset.id) || undefined, adet: sayiOku(g.value) }; }), dolu = kutular.filter(x => x.adet);
+        if (kutular.some(x => Number.isNaN(x.adet))) throw Error("Adet okunamadı.");
+        if (!v && !dolu.length) continue;
+        if (v === "+") {
+          const ad = s.querySelector(".yeni-ad").value.replace(/\s+/g, " ").trim(), liste = s.querySelector(".yeni-liste").value, eski = GM.urunler.find(u => u.liste === liste && aramaHali(u.ad) === aramaHali(ad));
+          if (!ad) throw Error("Yeni ürünün adını yazın.");
+          if (eski?.cins) throw Error(`${eski.ad} listede var; erkek ve bayan adetlerini yazmak için listeden seçin.`);
+          v = `${liste}|${eski?.ad || ad}`; if (!eski) yeniler.push({ liste, ad });
+        }
+        if (!v) throw Error("Adedi yazılan ürünü seçin.");
+        const [liste, ...u] = v.split("|"), urun = u.join("|");
+        if (!dolu.length && !faturalar.some(x => x.tutar)) throw Error(`${urun}: adet yazılmalı.`);
+        if (!adlar.some(x => x.urun === urun)) adlar.push({ liste, urun });
+        satirlar.push(...dolu.map(x => ({ id: x.id, tur: "gonderim", liste, yer: yerOku(x.id), urun: urun + x.ek, adet: x.adet })));
+      }
+      const yeniAd = adlar.map(x => x.urun).join(", ");
+      for (const x of faturalar.filter(x => x.tutar)) {
+        const e = fat.find(k => k.id === x.id), liste = e && (!adlar.length || adlar.some(y => y.liste === e.liste)) ? e.liste : adlar[0]?.liste;
+        if (!liste) throw Error("Faturanın ürününü seçin.");
+        satirlar.push({ ...x, tur: "fatura", liste, yer: yerOku(x.id), urun: e?.urun && (!yeniAd || urunAd(e.urun) !== eskiAd) ? e.urun : yeniAd });
+      }
+      if (!satirlar.length) throw Error("Ürün ve adet ya da fatura tutarı yazılmalı.");
+      for (const u of yeniler) { await api("gonderimurun", u); GM.urunler.push({ ...u, cins: false }); }
+      await api("gonderimkayit", { yil: GM.yil, ay: Number(f.ay), idler: l.map(k => k.id), satirlar });
+      if (a && takipYol() === yerAnahtar(eskiYer) && yerAnahtar(f.yer) !== takipYol()) history.replaceState(null, "", "#/gonderim/" + encodeURIComponent(yerAnahtar(f.yer)));
+      await yenile(); bildir(a ? "Kaydedildi." : "Kayıt eklendi."); });
+  $("#pencere").className = "genis"; document.querySelectorAll(".gm-satir").forEach(satirAyarla);
+}
+function uretimPenceresi(x) {
+  const l = [...new Set(GM.urunler.map(u => u.ad))].sort(tr);
+  pencere(x ? "Üretimi düzenle" : "Üretilen adet ekle", `<div class="alanlar">${listeSec(x?.liste || "Gömlek")}<label class="alan">Ay<select name="ay">${secenek([...aylar(), [0, "Yazılmadı"]], x ? x.ay : GS.ay || new Date().getMonth() + 1)}</select></label></div><div class="alanlar">${alan("urun", "Ürün", x?.urun, 'required list="gm-uretilen" maxlength="200"')}${alan("adet", "Adet", sayiYaz(x?.adet), 'required inputmode="decimal"')}</div>
+    <datalist id="gm-uretilen">${l.map(u => `<option value="${kac(u)}">`).join("")}</datalist>${x ? `<p><button type="button" class="kucuk tehlike" data-is="gm-sil" data-id="${x.id}">Bu kaydı sil</button></p>` : ""}`, x ? "Kaydet" : "Ekle", async f => {
+      const adet = sayiOku(f.adet); if (Number.isNaN(adet)) throw Error("Adet okunamadı.");
+      await api("gonderim", { yil: GM.yil, id: x?.id, tur: "uretim", liste: f.liste, ay: Number(f.ay), urun: f.urun, adet }); await yenile(); bildir(x ? "Kaydedildi." : "Eklendi."); });
 }
 const uyariListe = u => u.length ? `<div class="uyari secim"><b>Dosyada dikkat edilecekler:</b><ul class="notlar">${u.map(m => `<li>${kac(m)}</li>`).join("")}</ul></div>` : "";
 
@@ -207,19 +286,25 @@ const TAKIP_ISLER = {
   "am-al": () => dosyaSec(TABLO, false, async ([d]) => {
     const yol = is => `${is}?ad=${encodeURIComponent(d.name)}`, x = await api(yol("amortismanbak"), d);
     pencere("Amortisman cetvelini yükle", `<p><b>${x.yil}</b> yılı: ${x.atolye} atölyede <b>${x.demirbas} demirbaş</b>. Yılda ayrılacak ${tl(x.yillik)} TL, verilen ${tl(x.verilen)} TL.</p>${uyariListe(x.uyarilar)}${x.eski || x.eskiVerilen ? `<p class="uyari">Şimdiki ${x.eski} demirbaşın${x.eskiVerilen ? ` ve ${x.yil} yılında verilen ${tl(x.eskiVerilen)} TL'nin` : ""} yerine geçer. Önce yedek alınır.</p>` : ""}`, "Yükle", async () => { AS.yil = (await api(yol("amortismanal"), d)).yil; await yenile(); bildir("Amortisman cetveli yüklendi."); }); }),
-  "gm-ekle": e => gmPenceresi(null, e.dataset.yer, e.dataset.tur === "uretim"),
-  "gm-duzenle": e => gmPenceresi(GM.kayitlar.find(x => x.id === Number(e.dataset.id))),
-  "gm-sil": e => { const x = GM.kayitlar.find(x => x.id === Number(e.dataset.id)); $("#pencere").close();
-    pencere("Silinsin mi?", `<p><b>${kac(x.yer || x.urun)}</b>, ${x.ay ? AY_AD[x.ay - 1] + " " : ""}${GM.yil}: ${x.tur === "fatura" ? `${tl(x.tutar)} TL fatura` : `${sayiYaz(x.adet)} ${kac(x.urun)}`} silinecek. Silmeden önce yedek alınır.</p>`, "Sil", async () => { await api("sil", { tur: "gonderim", id: x.id }); await yenile(); bildir("Silindi."); }, true); },
+  "gm-ekle": e => gmPenceresi(null, e.dataset.yer),
+  "gm-duzenle": e => gmPenceresi(e.dataset.k),
+  "gm-uretim": e => uretimPenceresi(GM.kayitlar.find(x => x.id === Number(e.dataset.id))),
+  "gm-satir-ekle": () => { const k = $("#gm-urunler"); k.insertAdjacentHTML("beforeend", urunSatiri()); satirAyarla(k.lastElementChild); k.lastElementChild.querySelector("select").focus(); },
+  "gm-satir-sil": e => { const s = e.closest(".gm-satir"); if (!s.nextElementSibling && !s.previousElementSibling) TAKIP_ISLER["gm-satir-ekle"](); s.remove(); },
+  "gm-fatura-ekle": () => { const k = $("#gm-faturalar"); k.insertAdjacentHTML("beforeend", faturaSatiri()); k.lastElementChild.querySelector("input").focus(); },
+  "gm-sil": e => { const l = e.dataset.k ? kayitBul(e.dataset.k) : GM.kayitlar.filter(x => x.id === Number(e.dataset.id)), x = l[0], [y] = kayitlaraAyir(l); $("#pencere").close();
+    pencere("Silinsin mi?", `<p><b>${kac(x.yer || "Üretilen adet")}</b>, ${x.ay ? AY_AD[x.ay - 1] + " " : ""}${GM.yil}: ${[Object.keys(y.u).length ? urunYazi(y) : "", ...y.f.map(k => `${tl(k.tutar)} TL fatura`)].filter(Boolean).join(", ")} silinecek. Silmeden önce yedek alınır.</p>`, "Sil", async () => { await api("sil", { tur: "gonderim", idler: l.map(k => k.id) }); await yenile(); bildir("Silindi."); }, true); },
+  "gm-urun-ekle": () => pencere("Ürün ekle", `${alan("ad", "Ürünün adı", "", 'required maxlength="200"')}${listeSec("")}<label><input type="checkbox" name="cins"> Erkek ve bayan adetleri ayrı yazılsın</label>`, "Ekle", async f => { await api("gonderimurun", { ...f, cins: !!f.cins }); await yenile(); bildir("Ürün eklendi."); }),
+  "gm-urun-sil": async e => { await api("gonderimurun", { liste: e.dataset.liste, ad: e.dataset.ad, sil: true }); await yenile(); bildir("Listeden çıkarıldı. Geri almak için aynı adla yeniden ekleyin."); },
   "gm-yazdir": () => pencere("Yazdır", `<label class="alan">Ne yazdırılsın?<select name="ne">${secenek([["liste", "Ekrandaki liste (arama ve seçimlerle)"], ["urun", "Ürün toplamları"], ...(GM.kurumlar.length ? [["kurum", "İstihkak gönderilmeyen kurumlar"]] : [])], "liste")}</select></label><p class="soluk">Tek bir yeri yazdırmak için listede adına basın.</p>`, "Yazdır", async f => bas(GS, f.ne)),
   "gm-al": () => dosyaSec(TABLO, true, async dosyalar => {
     const liste = [], yol = (is, d) => `${is}?ad=${encodeURIComponent(d.name)}`;
     for (const d of dosyalar) { try { liste.push({ d, x: await api(yol("gonderimbak", d), d) }); } catch (e) { liste.push({ d, hata: e.message }); } }
-    const iyi = liste.filter(l => l.x), hepsi = iyi.flatMap(l => l.x), eski = hepsi.filter(x => x.eski);
+    const iyi = liste.filter(l => l.x), hepsi = iyi.flatMap(l => l.x), eski = hepsi.filter(x => x.eski), elle = topla(hepsi.map(x => x.yeni));
     if (!iyi.length) throw Error(liste.map(l => `${l.d.name}: ${l.hata}`).join(" "));
     const cift = hepsi.map(x => x.liste + x.yil); if (new Set(cift).size < cift.length) throw Error("Aynı listeden ve aynı yıldan iki dosya seçildi. Birini seçin.");
-    pencere("Gönderim listelerini yükle", `<ul>${liste.map(l => l.hata ? `<li class="eks">${kac(l.d.name)}: ${kac(l.hata)}</li>` : l.x.map(x => `<li><b>${x.liste} ${x.yil}</b>: ${x.yer} yer, ${sayiYaz(x.adet) || 0} adet${x.fatura ? `, fatura ${tl(x.fatura)} TL` : ""}</li>`).join("")).join("")}</ul>${uyariListe(hepsi.flatMap(x => x.uyarilar))}${eski.length ? `<p class="uyari">Yerine geçilecek: ${eski.map(x => `${x.liste} ${x.yil}, ${x.eski} kayıt${x.elle ? ` (${x.elle} tanesi elle yazılmış)` : ""}`).join("; ")}. Öbür listelere dokunulmaz, önce yedek alınır.</p>` : ""}`, "Yükle", async () => {
-      for (const l of iyi) GS.yil = (await api(yol("gonderimal", l.d), l.d)).yil;
+    pencere("Gönderim listelerini yükle", `<ul>${liste.map(l => l.hata ? `<li class="eks">${kac(l.d.name)}: ${kac(l.hata)}</li>` : l.x.map(x => `<li><b>${x.liste} ${x.yil}</b>: ${x.yer} yer, ${sayiYaz(x.adet) || 0} adet${x.fatura ? `, fatura ${tl(x.fatura)} TL` : ""}</li>`).join("")).join("")}</ul>${uyariListe(hepsi.flatMap(x => x.uyarilar))}${eski.length ? `<p class="uyari">Yerine geçilecek: ${eski.map(x => `${x.liste} ${x.yil}, ${x.eski} kayıt${x.elle ? ` (${x.elle} tanesi elle yazılmış)` : ""}`).join("; ")}. Öbür listelere dokunulmaz, önce yedek alınır.</p>` : ""}${elle ? `<label><input type="checkbox" name="koru" checked> Programda elle eklenen ${elle} satır dursun. Dosyaya da yazdıysanız işareti kaldırın, yoksa iki kez sayılır.</label>` : ""}`, "Yükle", async f => {
+      for (const l of iyi) GS.yil = (await api(yol("gonderimal", l.d) + (f.koru ? "&koru=1" : ""), l.d)).yil;
       GS.q = GS.sec = GS.ay = ""; await yenile(); bildir("Gönderim listeleri yüklendi."); }); }),
 };
 function takipDegis(e) { // sayfadaki seçimler

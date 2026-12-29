@@ -78,6 +78,8 @@ tfoot td { font-weight: 700; color: var(--baslik); border-top: 2px solid var(--c
 details.kart > summary { cursor: pointer; font-weight: 600; color: var(--baslik); } details.kart[open] > summary { margin-bottom: 12px; }
 .suz { display: grid; gap: 12px; grid-template-columns: minmax(220px, 2fr) minmax(180px, 1.4fr) repeat(2, minmax(110px, .7fr)); align-items: end; margin-bottom: 14px; }
 .baglanti { border: 0; background: none; padding: 0; color: var(--mavi); font-weight: 500; } .baglanti:hover { text-decoration: underline; }
+.gm-satir { display: grid; gap: 8px 10px; grid-template-columns: minmax(0, 1fr) repeat(2, 100px) auto; align-items: end; padding: 8px 0; border-bottom: 1px solid var(--cizgi); } .gm-satir .yeni { grid-column: 1 / -1; } .gm-satir [data-kutu=adet] { grid-column: 2 / 4; } .gm-satir .kucuk { margin-bottom: 5px; }
+.gm-fatura + .gm-fatura { margin-top: 10px; } .alanlar.iki { grid-template-columns: minmax(0, 2fr) minmax(130px, 1fr); }
 .sessiz td, .sessiz td a { color: var(--soluk); font-weight: 400; }
 
 input:not([type=checkbox], [type=file]), select { font: inherit; color: var(--baslik); width: 100%; min-width: 0; border: 1px solid var(--cizgi-koyu); border-radius: 8px; padding: 7px 10px; background: var(--girdi); }
