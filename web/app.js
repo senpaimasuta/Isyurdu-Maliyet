@@ -38,8 +38,9 @@ async function yukle(donemId) {
   DP = DK = AM = GM = null;
   genel = await api("durum");
   const id = [donemId, ay?.id, Number(localStorage.maliyetAy)].find(i => genel.donemler.some(d => d.id === i)) || genel.donemler[0]?.id;
-  ay = id ? await api("donem?id=" + id) : null;
+  const eskiAy = ay?.id; ay = id ? await api("donem?id=" + id) : null;
   if (ay) localStorage.maliyetAy = ay.id;
+  if (eskiAy !== ay?.id) gezi = gezi.filter(g => !/^#\/(a|p|c|ca|cs)\//.test(g.yol)); // öbür ayın atölye ve ürünlerine dönülmez
   $("#donem").innerHTML = genel.donemler.map(d => `<option value="${d.id}"${d.id === ay?.id ? " selected" : ""}>${d.ad}</option>`).join("") + `<option value="yeni">+ Yeni ay aç</option>`;
 }
 const yenile = async id => { await yukle(id); ciz(); };
@@ -331,8 +332,14 @@ const notSayfa = () => ["Güncelleme notları", `Kullandığınız sürüm ${gen
 const yok = () => ["Kayıt bulunamadı", "", `<section class="kart bos"><p>Bu kayıt silinmiş ya da başka bir ayda.</p><div class="dugmeler"><a class="dugme" href="#/">Genel Bakış'a dön</a></div></section>`];
 
 // ---------- çizim ----------
-let sonYol = null;
+let sonYol = null, gezi = []; // gezi: "Geri" düğmesinin izlediği sayfalar ve bırakıldıkları yer
 function ciz() {
+  const yol = location.hash || "#/"; let geri = null;
+  if (gezi.at(-1)?.yol !== yol) {
+    if (gezi.length) gezi.at(-1).y = scrollY;
+    if (gezi.at(-2)?.yol === yol) { gezi.pop(); geri = gezi.at(-1); } else gezi.push({ yol });
+  }
+  $("#geri").hidden = gezi.length < 2;
   const [, s = "", id = ""] = (location.hash || "#/").split("/"), n = Number(id);
   if (s !== "p") { taslak = null; kirli = false; }
   let v;
@@ -362,7 +369,7 @@ function ciz() {
   for (const e of document.querySelectorAll(".evrak")) { const boy = [...e.children].at(-1).getBoundingClientRect().bottom - e.children[0].getBoundingClientRect().top; if (boy > 1040) e.style.setProperty("--olcek", Math.max(0.6, 1040 / boy).toFixed(3)); }
   if (taslak) sonucCiz();
   secimGoster();
-  if (sonYol !== location.hash) { scrollTo(0, 0); sonYol = location.hash; }
+  if (sonYol !== location.hash) { scrollTo(0, geri?.y || 0); sonYol = location.hash; }
 }
 function secimGoster() {
   const c = $("#secili"), h = $("#hepsini-sec"), k = document.querySelectorAll("[data-sec]");
@@ -383,6 +390,7 @@ async function dagitimYaz(degistir) {
 }
 const ISLER = {
   ...TAKIP_ISLER,
+  "geri": () => { if (gezi.length > 1) location.hash = gezi.at(-2).yol; },
   "yazdir": () => print(),
   "secim-birak": () => { secili.clear(); ciz(); },
   "secili-yazdir": () => { location.hash = "#/cs/" + [...secili].join(","); },
@@ -562,6 +570,7 @@ document.addEventListener("change", dene(async e => {
 }));
 document.addEventListener("input", e => {
   const { s, m } = e.target.dataset;
+  if (e.target.id === "gm-ara") { GS.q = e.target.value; return gmTazele(); }
   if (e.target.dataset.tablo) { const q = e.target.value.toLocaleLowerCase("tr"); document.querySelectorAll(`#${e.target.dataset.tablo} tbody tr`).forEach(r => r.hidden = !r.textContent.toLocaleLowerCase("tr").includes(q)); }
   if (e.target.dataset.hedef || e.target.dataset.verilen) e.target.classList.toggle("hatali", Number.isNaN(sayiOku(e.target.value)));
   if (!taslak || !s && !m) return;

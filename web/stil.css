@@ -35,6 +35,7 @@ nav a small { flex: none; color: var(--soluk); }
 nav p { padding: 12px 12px 4px; font-size: 12px; font-weight: 600; color: var(--soluk); } nav p.buyuk { font-size: calc(12px + 2pt); }
 
 #ust { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; background: var(--yan); border-bottom: 1px solid var(--cizgi); }
+.baslik { display: flex; align-items: center; gap: 14px; }
 #ust h1 { font-size: 19px; }
 #ust p { font-size: 12px; color: var(--soluk); }
 #donem { width: 160px; }
@@ -74,6 +75,9 @@ tfoot td { font-weight: 700; color: var(--baslik); border-top: 2px solid var(--c
 .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sik { font-size: 12px; } .sik th, .sik td { padding: 5px 6px; } .sik th.r { white-space: normal; } .sik thead a { color: inherit; }
 .grup th { padding-top: 14px; color: var(--baslik); } .grup tr:hover { background: none; } .kalan td { font-weight: 600; } .ara td { font-weight: 600; color: var(--baslik); }
+details.kart > summary { cursor: pointer; font-weight: 600; color: var(--baslik); } details.kart[open] > summary { margin-bottom: 12px; }
+.suz { display: grid; gap: 12px; grid-template-columns: minmax(220px, 2fr) minmax(180px, 1.4fr) repeat(2, minmax(110px, .7fr)); align-items: end; margin-bottom: 14px; }
+.baglanti { border: 0; background: none; padding: 0; color: var(--mavi); font-weight: 500; } .baglanti:hover { text-decoration: underline; }
 .sessiz td, .sessiz td a { color: var(--soluk); font-weight: 400; }
 
 input:not([type=checkbox], [type=file]), select { font: inherit; color: var(--baslik); width: 100%; min-width: 0; border: 1px solid var(--cizgi-koyu); border-radius: 8px; padding: 7px 10px; background: var(--girdi); }
@@ -136,7 +140,7 @@ dialog .dugmeler { justify-content: flex-end; }
   @page dik { size: A4 portrait; margin: 8mm; }
   body { display: block; background: #fff; }
   body > aside, #ust, .ekran, #bildirim { display: none !important; }
-  .sadece-cikti { display: block; }
+  .sadece-cikti { display: block; } .basma, details.kart > summary { display: none !important; } .baglanti { color: inherit; } .yeni-sayfa { break-before: page; }
   main { display: block; padding: 0; }
   .kart { border: 0; padding: 0 0 14px; } .kaydir { overflow: visible; margin: 0; padding: 0; }
   table { font-size: 10.5px; } td, th { padding: 4px 5px; } tr { break-inside: avoid; } tfoot { display: table-row-group; } .kart > h2 { margin: 6px 0; break-after: avoid; } .uyari { margin: 0 0 8px; }
