@@ -1,11 +1,12 @@
 {
- "surum": "2.4",
- "boyut": 10228507,
- "sha256": "718735cb78596cbe1aa0c8ba49ce9cfea0686075ad4ea1c2fdfdac71c52c807e",
+ "surum": "2.5",
+ "boyut": 10235684,
+ "sha256": "e110e80d769be1e2ebcf49195ff7c89d8458b9822c7c9be7120e5af36d54bd15",
  "yenilikler": [
-  "Amortisman takibi eklendi: demirbaşların aylık payı hesaplanır, atölyelere verilen tutar yazılır, kalanı ay ay görünür. Ayın pusulalarında yazan amortisman tek düğmeyle alınır.",
-  "Gönderim takibi eklendi: istihkak, gömlek ve maket listeleri tek sayfada. Yerlere, ürünlere ve aylara göre adetler, faturalar, üretim ve istihkak gönderilmeyen kurumlar.",
-  "İki sayfaya da kendi Excel ya da LibreOffice dosyalarınız yüklenir; kayıtlar elle de eklenir, düzeltilir, silinir.",
-  "Yazdır düğmesi neyin yazdırılacağını sorar: çizelge, tek ay, tek atölye, tek liste. Hepsi Excel'e de aktarılır."
+  "Gönderim takibi sadeleşti: tek liste. Giden ürünler ile faturası aynı satırda; yer ya da ürün yazarak arayın. Faturanın tarihine basıp gününü yazabilirsiniz.",
+  "Her sayfada sol üstte Geri düğmesi var; bir önceki sayfaya, kaldığınız yere döner.",
+  "Amortisman takibine atölye ekleme geldi. Yıllar, süresi en son bitecek demirbaşın son yılına kadar görünür; demirbaşın adına basınca bütün yılları açılır.",
+  "Demirbaşlardan kalan tutar eklendi. Kalan artıysa yeşil, eksiyse kırmızı yazar.",
+  "Amortismanda Yazdır, aylık ve yıllık çizelgeyi birlikte basar."
  ]
 }

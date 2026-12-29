@@ -19,6 +19,12 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.5", "tarih": "29.12.2026", "notlar": [
+        "Gönderim takibi sadeleşti: tek liste. Giden ürünler ile faturası aynı satırda; yer ya da ürün yazarak arayın. Faturanın tarihine basıp gününü yazabilirsiniz.",
+        "Her sayfada sol üstte Geri düğmesi var; bir önceki sayfaya, kaldığınız yere döner.",
+        "Amortisman takibine atölye ekleme geldi. Yıllar, süresi en son bitecek demirbaşın son yılına kadar görünür; demirbaşın adına basınca bütün yılları açılır.",
+        "Demirbaşlardan kalan tutar eklendi. Kalan artıysa yeşil, eksiyse kırmızı yazar.",
+        "Amortismanda Yazdır, aylık ve yıllık çizelgeyi birlikte basar."]},
     {"surum": "2.4", "tarih": "29.12.2026", "notlar": [
         "Amortisman takibi eklendi: demirbaşların aylık payı hesaplanır, atölyelere verilen tutar yazılır, kalanı ay ay görünür. Ayın pusulalarında yazan amortisman tek düğmeyle alınır.",
         "Gönderim takibi eklendi: istihkak, gömlek ve maket listeleri tek sayfada. Yerlere, ürünlere ve aylara göre adetler, faturalar, üretim ve istihkak gönderilmeyen kurumlar.",

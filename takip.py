@@ -4,7 +4,7 @@ Cetveller elle tutulduğu için satır ve sütun yerleri başlıklardan bulunur;
 """
 import re
 
-from okuyucu import OkumaHatasi, sade, sayi, yazi
+from okuyucu import OkumaHatasi, gun, sade, sayi, yazi
 
 AYLAR = ("ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agustos", "eylul", "ekim", "kasim", "aralik")
 LISTELER = ("İstihkak", "Gömlek", "Maket")
@@ -54,9 +54,15 @@ def plan(d, yil):
     return [d["yillik"] / (13 - ilk) if a >= ilk else 0 for a in range(1, 13)]
 
 
-def amortisman(demirbaslar, verilen, pusula, yil):
-    """Yılın çizelgesi. verilen: {(atölye, ay): tutar}; pusula: aynı biçimde, pusulalarda yazan amortisman."""
-    adlar = list(dict.fromkeys([d["atolye"] for d in demirbaslar] + [a for a, _ in verilen]))
+def kalan(d, yil):
+    """Demirbaşın yıl sonunda amortismana ayrılmamış tutarı."""
+    x = round(d["tutar"] - d["yillik"] * min(max(yil - d["yil"] + 1, 0), d["omur"]), 2)
+    return 0 if abs(x) < 1 and yil >= d["yil"] + d["omur"] - 1 else x  # son yılda kuruş yuvarlaması artmasın
+
+
+def amortisman(demirbaslar, verilen, pusula, yil, ek=()):
+    """Yılın çizelgesi. verilen: {(atölye, ay): tutar}; pusula: aynı biçimde, pusulalarda yazan amortisman; ek: demirbaşı olmayan atölyeler."""
+    adlar = list(dict.fromkeys([d["atolye"] for d in demirbaslar] + [a for a, _ in verilen] + list(ek)))
     satirlar = [{**d, "plan": plan(d, yil)} for d in demirbaslar]
     yazan = {}
     for (a, ay), t in pusula.items():
@@ -165,8 +171,15 @@ def amortisman_oku(kitap, yil):
 
 # ---------- gönderim ----------
 
-def kayit(tur, ay, yer, urun, adet=0, tutar=0, iade=False):
-    return {"tur": tur, "ay": ay, "yer": yer, "urun": urun, "adet": adet, "tutar": round(tutar, 2), "iade": iade}
+def kayit(tur, ay, yer, urun, adet=0, tutar=0, iade=False, tarih=""):
+    """tarih: faturanın günü (yıl-ay-gün); kurumun dosyalarında çoğu zaman yalnız ay vardır."""
+    return {"tur": tur, "ay": ay, "yer": yer, "urun": urun, "adet": adet, "tutar": round(tutar, 2), "iade": iade, "tarih": tarih}
+
+
+def tarih_mi(v, yil):
+    """Tutarla karışmasın: sayı olarak gelen tarih tam gün ve listenin yılında ya da ertesi yılda olmalı."""
+    t = gun(v)
+    return t if t and (isinstance(v, str) or v == int(v) and yil and int(t[:4]) in (yil, yil + 1)) else ""
 
 
 def toplam_denetle(uyarilar, ad, bizim, dosya):
@@ -180,7 +193,7 @@ def gomlek_mu(s):
 
 def gomlek_oku(s):
     """Gömlek, şapka, keten gömlek, kravat bölümleri: yer x ay adetleri; sağda aylara göre faturalar, altta üretilen adetler."""
-    l, uyarilar = [], []
+    l, uyarilar, yil = [], [], yil_bul(s.h.get((1, 1)), s.ad)
     for r in range(2, s.son + 1):
         aylar, baslik = ay_sutunlari(s, r, 2, 13), yazi(s.h.get((r - 1, 1)))
         if len(aylar) < 12 or not baslik or sade(baslik) == "toplam":
@@ -213,8 +226,10 @@ def gomlek_oku(s):
             ay = AYLAR.index(sade(s.h[r, fatura])) + 1
         yer, t = yazi(s.h.get((r, fatura + 1))), next(((c, s.h[r, c]) for c in range(fatura + 2, fatura + 5) if isinstance(s.h.get((r, c)), float)), None)
         if ay and yer and t:
-            ek = [yazi(s.h.get((r, c))) for c in range(t[0] + 1, t[0] + 5)]
-            l.append(kayit("fatura", ay, yer, next((x for x in ek if x and sade(x) != "iade"), ""), tutar=t[1], iade=any(sade(x) == "iade" for x in ek)))
+            ham = [s.h.get((r, c)) for c in range(t[0] + 1, t[0] + 6)]
+            tarih = next((g for v in ham if (g := tarih_mi(v, yil))), "")
+            ek = [yazi(v) for v in ham[:4] if not tarih_mi(v, yil)]
+            l.append(kayit("fatura", ay, yer, next((x for x in ek if x and sade(x) != "iade"), ""), tutar=t[1], iade=any(sade(x) == "iade" for x in ek), tarih=tarih))
     return l, uyarilar
 
 
@@ -330,7 +345,7 @@ def kendi_gonderim(kitap, yil):
                 uyarilar.append(f"{yazi(x['yer'])}: liste ya da kayıt türü tanınmadı, alınmadı.")
             continue
         ay = AYLAR.index(sade(x["ay"])) + 1 if sade(x["ay"]) in AYLAR else 0
-        gruplar.setdefault(liste, []).append(kayit(tur, ay, yazi(x["yer"]), yazi(x["urun"]), sayi(x["adet"]) or 0, sayi(x["tutar"]) or 0, bool(yazi(x.get("iade")))))
+        gruplar.setdefault(liste, []).append(kayit(tur, ay, yazi(x["yer"]), yazi(x["urun"]), sayi(x["adet"]) or 0, sayi(x["tutar"]) or 0, bool(yazi(x.get("iade"))), gun(x.get("tarih"))))
     if not gruplar:
         raise OkumaHatasi("Dosyada gönderim bulunamadı.")
     return [{"liste": l, "yil": yil_bul(s.ad) or yil, "kayitlar": k, "kurumlar": [], "uyarilar": uyarilar} for l, k in gruplar.items()]

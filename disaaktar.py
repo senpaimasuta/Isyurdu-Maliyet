@@ -152,9 +152,18 @@ def amortisman_excel(d):
             s.cell(son + i, c, f'=SUMIF($B{ilk}:$B{max(son, ilk)},"{ad}",{harf(c)}{ilk}:{harf(c)}{max(son, ilk)})').number_format = PARA
         for h in s[son + i]:
             h.font = Font(bold=True)
+    s = k.create_sheet("Yıllara göre")
+    adlar, satirlar = [a["ad"] for a in d["atolyeler"]], []
+    for y in d["yillar"]:
+        pay = [round(sum(sum(takip.plan(x, y)) for x in d["demirbaslar"] if x["atolye"] == a), 2) for a in adlar]
+        v = sum(d["yillikVerilen"].get(y, {}).values())
+        satirlar.append([y, *pay, round(sum(pay), 2), v or None, round(sum(pay) - v, 2) if v or y >= d["yil"] else None, round(sum(takip.kalan(x, y) for x in d["demirbaslar"] if y >= x["yil"]), 2)])
+    tablo(s, ["Yıl", *adlar, "Ayrılacak", "Verilen", "Kalan", "Demirbaşların Kalan Tutarı"], satirlar, tuple(range(2, len(adlar) + 6)))
+    for satir in s.iter_rows(min_row=2, max_col=1):
+        satir[0].number_format = "0"
     s = k.create_sheet("Demirbaşlar")
-    tablo(s, ["Atölye", "Demirbaş", "Alındığı Yıl", "Başladığı Ay", "Kaç Yıllık", "Tutar", "Yıllık Amortisman", f"{d['yil']} Payı"],
-          [[x["atolye"], x["ad"], x["yil"], AYLAR[x["ay"] - 1], x["omur"], x["tutar"], x["yillik"], round(sum(x["plan"]), 2)] for x in d["demirbaslar"]], (6, 7, 8), ((2, 42),))
+    tablo(s, ["Atölye", "Demirbaş", "Alındığı Yıl", "Başladığı Ay", "Kaç Yıllık", "Tutar", "Yıllık Amortisman", f"{d['yil']} Payı", f"{d['yil']} Sonunda Kalan"],
+          [[x["atolye"], x["ad"], x["yil"], AYLAR[x["ay"] - 1], x["omur"], x["tutar"], x["yillik"], round(sum(x["plan"]), 2), takip.kalan(x, d["yil"])] for x in d["demirbaslar"]], (6, 7, 8, 9), ((2, 42),))
     for satir in s.iter_rows(min_row=2, min_col=3, max_col=3):
         satir[0].number_format = "0"
     tablo(k.create_sheet("Verilen"), ["Verilen", *AYLAR], [[a["ad"], *(x or None for x in a["verilen"])] for a in d["atolyeler"]], tuple(range(2, 14)))
@@ -169,6 +178,7 @@ def gonderim_excel(d):
     s["A1"] = f"Gönderim takibi - {d['yil']}"
     s["A1"].font = Font(bold=True, size=14)
     ay = lambda x: AYLAR[x["ay"] - 1] if x["ay"] else ""
+    gunyaz = lambda x: ".".join(reversed(x["tarih"].split("-"))) or None
     gonderim = [x for x in d["kayitlar"] if x["tur"] == "gonderim"]
     urunler = {}
     for x in gonderim:
@@ -190,10 +200,10 @@ def gonderim_excel(d):
             h.number_format = "#,##0.###"
     faturalar = [x for x in d["kayitlar"] if x["tur"] == "fatura"]
     if faturalar:
-        tablo(k.create_sheet("Faturalar"), ["Yer", "Liste", "Ay", "Ürün", "Tutar", "İade"], [[x["yer"], x["liste"], ay(x), x["urun"], x["tutar"], "İade" if x["iade"] else None] for x in faturalar], (5,), ((1, 48), (4, 28)))
+        tablo(k.create_sheet("Faturalar"), ["Yer", "Liste", "Ay", "Ürün", "Tutar", "İade", "Tarih"], [[x["yer"], x["liste"], ay(x), x["urun"], x["tutar"], "İade" if x["iade"] else None, gunyaz(x)] for x in faturalar], (5,), ((1, 48), (4, 28)))
     s = k.create_sheet(f"Kayıtlar {d['yil']}")
-    tablo(s, ["Liste", "Kayıt", "Ay", "Yer", "Ürün", "Adet", "Tutar", "İade"],
-          [[x["liste"], takip.TURLER[x["tur"]], ay(x), x["yer"], x["urun"], x["adet"] or None, x["tutar"] or None, "İade" if x["iade"] else None] for x in d["kayitlar"]], (7,), ((1, 14), (4, 48), (5, 28)))
+    tablo(s, ["Liste", "Kayıt", "Ay", "Yer", "Ürün", "Adet", "Tutar", "İade", "Tarih"],
+          [[x["liste"], takip.TURLER[x["tur"]], ay(x), x["yer"], x["urun"], x["adet"] or None, x["tutar"] or None, "İade" if x["iade"] else None, gunyaz(x)] for x in d["kayitlar"]], (7,), ((1, 14), (4, 48), (5, 28)))
     s.auto_filter.ref = s.dimensions
     return kaydet(k)
 

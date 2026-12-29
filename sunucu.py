@@ -202,6 +202,7 @@ def durum():
         kisiler = ayar.pop("personel", None)
         ayar.pop("depo", None)
         ayar.pop("kurumlar", None)
+        ayar.pop("amortismanatolye", None)
         return {"surum": SURUM, "personel": json.loads(kisiler) if kisiler else ilk_personel(b, ayar), "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
                 "ayar": ayar, "depo": [{k: v[k] for k in ("ad", "birim", "fiyat")} for x in b.execute("SELECT veri FROM depo ORDER BY sira, id") if (v := json.loads(x["veri"]))]}
 
@@ -665,8 +666,36 @@ def amortisman_oku(b, yil):
         pusula[k] = pusula.get(k, 0) + json.loads(x["p"])["giderler"].get("amortisman", 0)
     demirbaslar = [{**json.loads(x["veri"]), "id": x["id"]} for x in b.execute("SELECT * FROM demirbas ORDER BY sira, id")]
     verilen = {(x["atolye"], x["ay"]): x["tutar"] for x in b.execute("SELECT * FROM verilen WHERE yil=? ORDER BY rowid", (yil,))}
-    yillar = {yil, date.today().year, date.today().year + 1, *(x["yil"] for x in b.execute("SELECT DISTINCT yil FROM verilen"))}
-    return {"yil": yil, "yillar": sorted(yillar, reverse=True), "adlar": atolye_adlari(b), **takip.amortisman(demirbaslar, verilen, pusula, yil)}
+    yillik = {}  # yılda verilen toplamlar: {yıl: {atölye: tutar}}
+    for x in b.execute("SELECT yil, atolye, SUM(tutar) AS t FROM verilen GROUP BY yil, atolye"):
+        yillik.setdefault(x["yil"], {})[x["atolye"]] = round(x["t"], 2)
+    # ilk demirbaşın alındığı yıldan, süresi en son bitecek demirbaşın son yılına kadar
+    yillar = [yil, date.today().year, date.today().year + 1, *yillik, *(x["yil"] for x in demirbaslar), *(x["yil"] + x["omur"] - 1 for x in demirbaslar)]
+    return {"yil": yil, "yillar": list(range(max(2000, min(yillar)), min(2100, max(yillar)) + 1)), "adlar": atolye_adlari(b), "yillikVerilen": yillik,
+            **takip.amortisman(demirbaslar, verilen, pusula, yil, ek_atolyeler(b))}
+
+
+def ek_atolyeler(b):
+    """Amortisman sayfasında elle açılan atölyeler; demirbaşı olmasa da görünür."""
+    s = b.execute("SELECT deger FROM ayar WHERE anahtar='amortismanatolye'").fetchone()
+    return json.loads(s["deger"]) if s else []
+
+
+def amortisman_atolye(b, v):
+    ad, l = metin(v.get("ad")), ek_atolyeler(b)
+    if not ad:
+        raise Hata("Atölyenin adını yazın.")
+    kullanilan = {json.loads(x["veri"])["atolye"] for x in b.execute("SELECT veri FROM demirbas")} | {x["atolye"] for x in b.execute("SELECT DISTINCT atolye FROM verilen")}
+    if v.get("sil"):
+        if ad in kullanilan:
+            raise Hata("Bu atölyede demirbaş ya da verilen tutar var. Önce onları silin.")
+        l = [x for x in l if x != ad]
+    elif takip.anahtar(ad) in {takip.anahtar(x) for x in {*l, *kullanilan}}:
+        raise Hata("Bu atölye zaten var.")
+    else:
+        l.append(ad)
+    b.execute("INSERT INTO ayar VALUES ('amortismanatolye',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(l),))
+    return 0
 
 
 def takip_dosyasi(oku, govde, *ek):
@@ -679,7 +708,7 @@ def takip_dosyasi(oku, govde, *ek):
 def amortisman_dosyasi(b, s, govde):
     """Atölye adları programdakiyle eşlenir; iki ad aynı atölyeye düşerse cetveldeki adlar kalır."""
     yil = yil_al(s["yil"]) if s.get("yil") else takip.yil_bul(s.get("ad")) or date.today().year
-    d, adlar = takip_dosyasi(takip.amortisman_oku, govde, yil), atolye_adlari(b)
+    d, adlar = takip_dosyasi(takip.amortisman_oku, govde, yil), list(dict.fromkeys(atolye_adlari(b) + ek_atolyeler(b)))
     dosyada = list(dict.fromkeys([x["atolye"] for x in d["demirbaslar"] + d["verilen"]]))
     es = {a: takip.atolye_esle(a, adlar) for a in dosyada}
     es = {a: y if list(es.values()).count(y) == 1 else a for a, y in es.items()}
@@ -711,8 +740,15 @@ def amortisman_al(s, govde):
 
 def gonderim_al(v):
     k = {"tur": v.get("tur"), "ay": tamsayi(v.get("ay"), "Ay", 0, 12), "yer": metin(v.get("yer")), "urun": metin(v.get("urun")), "adet": sayi(v.get("adet"), "Adet", eksi=True),
-         "tutar": sayi(v.get("tutar"), "Tutar", eksi=True), "iade": bool(v.get("iade")), "el": bool(v.get("el"))}
+         "tutar": sayi(v.get("tutar"), "Tutar", eksi=True), "iade": bool(v.get("iade")), "el": bool(v.get("el")), "tarih": ""}
     k["tutar"] = round(k["tutar"], 2)
+    if k["tur"] == "fatura" and v.get("tarih"):
+        try:
+            k["tarih"] = date.fromisoformat(str(v["tarih"])).isoformat()
+        except ValueError:
+            raise Hata("Fatura tarihi okunamadı.")
+        if not 2000 <= int(k["tarih"][:4]) <= 2100:
+            raise Hata("Fatura tarihi geçerli değil.")
     if k["tur"] not in takip.TURLER:
         raise Hata("Kayıt türü seçilmeli.")
     if k["tur"] != "uretim" and not k["yer"]:
@@ -743,7 +779,7 @@ def gonderim_oku(b, yil=None):
     yillar = [x["yil"] for x in b.execute("SELECT DISTINCT yil FROM gonderim ORDER BY yil DESC")]
     yil = yil or (yillar[0] if yillar else date.today().year)
     return {"yil": yil, "yillar": sorted({yil, date.today().year, *yillar}, reverse=True), "listeler": takip.LISTELER, "kurumlar": kurum_oku(b),
-            "kayitlar": [{**json.loads(x["veri"]), "id": x["id"], "liste": x["liste"]} for x in b.execute("SELECT * FROM gonderim WHERE yil=? ORDER BY id", (yil,))]}
+            "kayitlar": [{"tarih": "", **json.loads(x["veri"]), "id": x["id"], "liste": x["liste"]} for x in b.execute("SELECT * FROM gonderim WHERE yil=? ORDER BY id", (yil,))]}
 
 
 def gonderim_dosyasi(s, govde):
@@ -767,6 +803,14 @@ def gonderim_dosya_al(s, govde):
     yedekle(f"gonderim-oncesi-{an()}")
     with closing(baglan()) as b, b:
         for d in okunan:
+            # dosyada günü yazmayan faturaya, programda elle yazılmış tarih geri konur
+            tarihler, anahtar = {}, lambda k: (okuyucu.sade(k["yer"]), round(k["tutar"], 2), okuyucu.sade(k["urun"]))
+            for x in b.execute("SELECT veri FROM gonderim WHERE yil=? AND liste=? ORDER BY id", (d["yil"], d["liste"])):
+                if (k := json.loads(x["veri"])).get("tarih"):
+                    tarihler.setdefault(anahtar(k), []).append(k["tarih"])
+            for k in d["kayitlar"]:
+                if k["tur"] == "fatura" and not k["tarih"] and tarihler.get(anahtar(k)):
+                    k["tarih"] = tarihler[anahtar(k)].pop(0)
             b.execute("DELETE FROM gonderim WHERE yil=? AND liste=?", (d["yil"], d["liste"]))
             b.executemany("INSERT INTO gonderim (yil, liste, veri) VALUES (?,?,?)", [(yil_al(d["yil"]), d["liste"], yaz(gonderim_al(k))) for k in d["kayitlar"]])
             if d["kurumlar"]:
@@ -795,7 +839,7 @@ def yedekten_don(govde):
 
 KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "personel": personel_kaydet, "sil": sil,
           "depo": depo_kaydet, "depohareket": depo_hareket, "depoayar": depo_ayar,
-          "demirbas": demirbas_kaydet, "verilen": verilen_kaydet, "gonderim": gonderim_kaydet}
+          "demirbas": demirbas_kaydet, "verilen": verilen_kaydet, "amortismanatolye": amortisman_atolye, "gonderim": gonderim_kaydet}
 SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"), "/takip.js": ("takip.js", "text/javascript"),
          "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
 
