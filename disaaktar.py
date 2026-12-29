@@ -179,7 +179,7 @@ def gonderim_excel(d):
     s["A1"].font = Font(bold=True, size=14)
     ay = lambda x: AYLAR[x["ay"] - 1] if x["ay"] else ""
     gunyaz = lambda x: ".".join(reversed(x["tarih"].split("-"))) or None
-    gonderim = [x for x in d["kayitlar"] if x["tur"] == "gonderim"]
+    gonderim = [{**x, "urun": takip.urun_adi(x["urun"])} for x in d["kayitlar"] if x["tur"] == "gonderim"]  # erkek ve bayan ayrımı yalnız “Kayıtlar”da durur
     urunler = {}
     for x in gonderim:
         l = urunler.setdefault((x["liste"], x["urun"]), [0] * 13)
@@ -202,8 +202,8 @@ def gonderim_excel(d):
     if faturalar:
         tablo(k.create_sheet("Faturalar"), ["Yer", "Liste", "Ay", "Ürün", "Tutar", "İade", "Tarih"], [[x["yer"], x["liste"], ay(x), x["urun"], x["tutar"], "İade" if x["iade"] else None, gunyaz(x)] for x in faturalar], (5,), ((1, 48), (4, 28)))
     s = k.create_sheet(f"Kayıtlar {d['yil']}")
-    tablo(s, ["Liste", "Kayıt", "Ay", "Yer", "Ürün", "Adet", "Tutar", "İade", "Tarih"],
-          [[x["liste"], takip.TURLER[x["tur"]], ay(x), x["yer"], x["urun"], x["adet"] or None, x["tutar"] or None, "İade" if x["iade"] else None, gunyaz(x)] for x in d["kayitlar"]], (7,), ((1, 14), (4, 48), (5, 28)))
+    tablo(s, ["Liste", "Kayıt", "Ay", "Yer", "Ürün", "Adet", "Tutar", "İade", "Tarih", "Kayıt No", "Elle"],
+          [[x["liste"], takip.TURLER[x["tur"]], ay(x), x["yer"], x["urun"], x["adet"] or None, x["tutar"] or None, "İade" if x["iade"] else None, gunyaz(x), x["grup"] or None, "Elle" if x["yeni"] else None] for x in d["kayitlar"]], (7,), ((1, 14), (4, 48), (5, 28)))
     s.auto_filter.ref = s.dimensions
     return kaydet(k)
 

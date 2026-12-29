@@ -10,6 +10,12 @@ AYLAR = ("ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agusto
 LISTELER = ("İstihkak", "Gömlek", "Maket")
 MAKET_ADI = {"orta gemi": "ORTA BOY GEMİ", "6 kisilik masa": "6 KİŞİLİK PİKNİK MASASI"}  # aynı ürün aydan aya kısa yazılmış
 YERSIZ = "YER YAZILMAMIŞ"
+TEMEL_URUN = (("İstihkak", "PANTOLON", True), ("İstihkak", "GOCUK", True), ("İstihkak", "KEP", False))  # liste, ürün, erkek ve bayan ayrı mı
+
+
+def urun_adi(u):
+    """"PANTOLON (ERKEK)" ile "PANTOLON (BAYAN)" ayrı girilir, ürün olarak ikisi de PANTOLON'dur."""
+    return re.sub(r"\s*\((ERKEK|BAYAN)\)$", "", u)
 
 
 def tl(x):
@@ -171,9 +177,10 @@ def amortisman_oku(kitap, yil):
 
 # ---------- gönderim ----------
 
-def kayit(tur, ay, yer, urun, adet=0, tutar=0, iade=False, tarih=""):
-    """tarih: faturanın günü (yıl-ay-gün); kurumun dosyalarında çoğu zaman yalnız ay vardır."""
-    return {"tur": tur, "ay": ay, "yer": yer, "urun": urun, "adet": adet, "tutar": round(tutar, 2), "iade": iade, "tarih": tarih}
+def kayit(tur, ay, yer, urun, adet=0, tutar=0, iade=False, tarih="", grup="", yeni=False):
+    """tarih: faturanın günü (yıl-ay-gün); kurumun dosyalarında çoğu zaman yalnız ay vardır.
+    grup: birlikte girilen ürünlerin ve faturanın ortak numarası; yeni: dosyadan gelmedi, elle eklendi."""
+    return {"tur": tur, "ay": ay, "yer": yer, "urun": urun, "adet": adet, "tutar": round(tutar, 2), "iade": iade, "tarih": tarih, "grup": grup, "yeni": yeni}
 
 
 def tarih_mi(v, yil):
@@ -345,10 +352,10 @@ def kendi_gonderim(kitap, yil):
                 uyarilar.append(f"{yazi(x['yer'])}: liste ya da kayıt türü tanınmadı, alınmadı.")
             continue
         ay = AYLAR.index(sade(x["ay"])) + 1 if sade(x["ay"]) in AYLAR else 0
-        gruplar.setdefault(liste, []).append(kayit(tur, ay, yazi(x["yer"]), yazi(x["urun"]), sayi(x["adet"]) or 0, sayi(x["tutar"]) or 0, bool(yazi(x.get("iade"))), gun(x.get("tarih"))))
+        gruplar.setdefault(liste, []).append(kayit(tur, ay, yazi(x["yer"]), yazi(x["urun"]), sayi(x["adet"]) or 0, sayi(x["tutar"]) or 0, bool(yazi(x.get("iade"))), gun(x.get("tarih")), yazi(x.get("kayit no")), bool(yazi(x.get("elle")))))
     if not gruplar:
         raise OkumaHatasi("Dosyada gönderim bulunamadı.")
-    return [{"liste": l, "yil": yil_bul(s.ad) or yil, "kayitlar": k, "kurumlar": [], "uyarilar": uyarilar} for l, k in gruplar.items()]
+    return [{"liste": l, "yil": yil_bul(s.ad) or yil, "kayitlar": k, "kurumlar": [], "uyarilar": uyarilar, "kendi": True} for l, k in gruplar.items()]
 
 
 def gonderim_oku(kitap, yil=None):

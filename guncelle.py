@@ -19,6 +19,12 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.6", "tarih": "29.12.2026", "notlar": [
+        "Gönderim takibine Ürün listesi eklendi. Kayıt eklerken ürünler buradan seçilir; listeye ürün ekleyip çıkarabilirsiniz.",
+        "Bir kayda birden çok ürün yazılır: “Ürün satırı ekle” ile pantolon, gömlek ve maketi aynı kayda ekleyin.",
+        "Pantolon ve gocukta erkek ile bayan adedi ayrı yazılır; listelerde ve toplamlarda tek ürün olarak görünür.",
+        "Ürünler ile faturası tek kayıttır; birlikte düzenlenir, birlikte silinir.",
+        "Liste dosyası yeniden yüklenirken programda elle eklediğiniz kayıtlar isterseniz durur."]},
     {"surum": "2.5", "tarih": "29.12.2026", "notlar": [
         "Gönderim takibi sadeleşti: tek liste. Giden ürünler ile faturası aynı satırda; yer ya da ürün yazarak arayın. Faturanın tarihine basıp gününü yazabilirsiniz.",
         "Her sayfada sol üstte Geri düğmesi var; bir önceki sayfaya, kaldığınız yere döner.",

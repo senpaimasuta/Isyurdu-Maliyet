@@ -1,12 +1,12 @@
 {
- "surum": "2.5",
- "boyut": 10235684,
- "sha256": "e110e80d769be1e2ebcf49195ff7c89d8458b9822c7c9be7120e5af36d54bd15",
+ "surum": "2.6",
+ "boyut": 10249653,
+ "sha256": "b5845469372f569b2fa806d62855132d99c0b2fe8c8a5830f603b91fb2ba81f3",
  "yenilikler": [
-  "Gönderim takibi sadeleşti: tek liste. Giden ürünler ile faturası aynı satırda; yer ya da ürün yazarak arayın. Faturanın tarihine basıp gününü yazabilirsiniz.",
-  "Her sayfada sol üstte Geri düğmesi var; bir önceki sayfaya, kaldığınız yere döner.",
-  "Amortisman takibine atölye ekleme geldi. Yıllar, süresi en son bitecek demirbaşın son yılına kadar görünür; demirbaşın adına basınca bütün yılları açılır.",
-  "Demirbaşlardan kalan tutar eklendi. Kalan artıysa yeşil, eksiyse kırmızı yazar.",
-  "Amortismanda Yazdır, aylık ve yıllık çizelgeyi birlikte basar."
+  "Gönderim takibine Ürün listesi eklendi. Kayıt eklerken ürünler buradan seçilir; listeye ürün ekleyip çıkarabilirsiniz.",
+  "Bir kayda birden çok ürün yazılır: “Ürün satırı ekle” ile pantolon, gömlek ve maketi aynı kayda ekleyin.",
+  "Pantolon ve gocukta erkek ile bayan adedi ayrı yazılır; listelerde ve toplamlarda tek ürün olarak görünür.",
+  "Ürünler ile faturası tek kayıttır; birlikte düzenlenir, birlikte silinir.",
+  "Liste dosyası yeniden yüklenirken programda elle eklediğiniz kayıtlar isterseniz durur."
  ]
 }

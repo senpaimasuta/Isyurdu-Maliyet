@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -203,6 +204,7 @@ def durum():
         ayar.pop("depo", None)
         ayar.pop("kurumlar", None)
         ayar.pop("amortismanatolye", None)
+        ayar.pop("gonderimurun", None)
         return {"surum": SURUM, "personel": json.loads(kisiler) if kisiler else ilk_personel(b, ayar), "notlar": guncelle.NOTLAR, "donemler": [{**dict(d), "ad": ay_adi(d["ay"])} for d in b.execute("SELECT * FROM donem ORDER BY ay DESC")],
                 "ayar": ayar, "depo": [{k: v[k] for k in ("ad", "birim", "fiyat")} for x in b.execute("SELECT veri FROM depo ORDER BY sira, id") if (v := json.loads(x["veri"]))]}
 
@@ -740,7 +742,8 @@ def amortisman_al(s, govde):
 
 def gonderim_al(v):
     k = {"tur": v.get("tur"), "ay": tamsayi(v.get("ay"), "Ay", 0, 12), "yer": metin(v.get("yer")), "urun": metin(v.get("urun")), "adet": sayi(v.get("adet"), "Adet", eksi=True),
-         "tutar": sayi(v.get("tutar"), "Tutar", eksi=True), "iade": bool(v.get("iade")), "el": bool(v.get("el")), "tarih": ""}
+         "tutar": sayi(v.get("tutar"), "Tutar", eksi=True), "iade": bool(v.get("iade")), "el": bool(v.get("el")), "tarih": "",
+         "grup": metin(v.get("grup"), 20), "yeni": bool(v.get("yeni"))}
     k["tutar"] = round(k["tutar"], 2)
     if k["tur"] == "fatura" and v.get("tarih"):
         try:
@@ -761,13 +764,74 @@ def gonderim_al(v):
 
 
 def gonderim_kaydet(b, v):
-    yil, k = yil_al(v.get("yil")), gonderim_al({**v, "el": True})
+    """Kaydın tek satırı: bir ürünün adedi, bir fatura ya da üretilen adet."""
+    yil, eski = yil_al(v.get("yil")), json.loads(tek(b, "gonderim", v["id"])["veri"]) if v.get("id") else {"yeni": True}
+    k = gonderim_al({**v, "el": True, "grup": v.get("grup") or eski.get("grup"), "yeni": eski.get("yeni")})
     if v.get("liste") not in takip.LISTELER:
         raise Hata("Liste seçilmeli.")
     if v.get("id"):
-        b.execute("UPDATE gonderim SET yil=?, liste=?, veri=? WHERE id=?", (yil, v["liste"], yaz(k), tek(b, "gonderim", v["id"])["id"]))
+        b.execute("UPDATE gonderim SET yil=?, liste=?, veri=? WHERE id=?", (yil, v["liste"], yaz(k), v["id"]))
         return v["id"]
     return b.execute("INSERT INTO gonderim (yil, liste, veri) VALUES (?,?,?)", (yil, v["liste"], yaz(k))).lastrowid
+
+
+def gonderim_kayit(b, v):
+    """Bir yere giden bütün ürünler ile faturası tek kayıttır. idler: kaydın eski satırları; gelen satırlarda olmayanı silinir."""
+    idler = [tek(b, "gonderim", i)["id"] for i in v.get("idler") or []]
+    satirlar = v.get("satirlar") or []
+    if not satirlar:
+        raise Hata("Ürün ve adet ya da fatura tutarı yazılmalı.")
+    kalan = {x["id"] for x in satirlar if x.get("id")}
+    if not kalan <= set(idler):
+        raise Hata("Kayıt başka bir yerde değişmiş. Sayfayı yenileyip yeniden deneyin.")
+    if silinen := [i for i in idler if i not in kalan]:
+        yedekle(f"silme-oncesi-{an()}")
+        b.executemany("DELETE FROM gonderim WHERE id=?", [(i,) for i in silinen])
+    grup = "K" + secrets.token_hex(4)
+    for x in satirlar:
+        if x.get("tur") not in ("gonderim", "fatura"):
+            raise Hata("Kayıt türü seçilmeli.")
+        gonderim_kaydet(b, {**x, "yil": v.get("yil"), "ay": v.get("ay"), "grup": grup})
+    return 0
+
+
+def urun_ayar(b):
+    s = b.execute("SELECT deger FROM ayar WHERE anahtar='gonderimurun'").fetchone()
+    return json.loads(s["deger"]) if s else {"ekle": [], "gizli": []}
+
+
+def urun_anahtar(liste, ad):
+    return f"{liste}|{okuyucu.sade(takip.urun_adi(ad))}"
+
+
+def urun_listesi(b):
+    """Kayıt eklerken seçilecek ürünler: hazır olanlar, kayıtlarda geçenler ve elle eklenenler; listeden çıkarılanlar hariç."""
+    a, l = urun_ayar(b), {}
+    gecen = [(x["liste"], x["urun"], x["urun"] != takip.urun_adi(x["urun"])) for x in b.execute("SELECT DISTINCT liste, json_extract(veri,'$.urun') AS urun FROM gonderim WHERE json_extract(veri,'$.tur')<>'fatura'")]
+    for liste, ad, cins in [*takip.TEMEL_URUN, *gecen, *((x["liste"], x["ad"], x["cins"]) for x in a["ekle"])]:
+        u = l.setdefault(urun_anahtar(liste, ad), {"liste": liste, "ad": takip.urun_adi(ad), "cins": False})
+        u["cins"] = u["cins"] or cins
+    return [u for k, u in l.items() if k not in a["gizli"]]
+
+
+def gonderim_urun(b, v):
+    """Ürün listesine ekler ya da listeden çıkarır; kayıtlar değişmez."""
+    ad, liste = takip.urun_adi(metin(v.get("ad"))), v.get("liste")
+    if not ad:
+        raise Hata("Ürünün adını yazın.")
+    if liste not in takip.LISTELER:
+        raise Hata("Liste seçilmeli.")
+    a, k = urun_ayar(b), urun_anahtar(liste, ad)
+    if not v.get("sil") and any(urun_anahtar(u["liste"], u["ad"]) == k for u in urun_listesi(b)):
+        raise Hata(f"{ad} listede zaten var.")
+    a["ekle"] = [x for x in a["ekle"] if urun_anahtar(x["liste"], x["ad"]) != k]
+    a["gizli"] = [x for x in a["gizli"] if x != k]
+    if v.get("sil"):
+        a["gizli"].append(k)
+    else:
+        a["ekle"].append({"liste": liste, "ad": ad, "cins": bool(v.get("cins"))})
+    b.execute("INSERT INTO ayar VALUES ('gonderimurun',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz(a),))
+    return 0
 
 
 def kurum_oku(b):
@@ -778,8 +842,8 @@ def kurum_oku(b):
 def gonderim_oku(b, yil=None):
     yillar = [x["yil"] for x in b.execute("SELECT DISTINCT yil FROM gonderim ORDER BY yil DESC")]
     yil = yil or (yillar[0] if yillar else date.today().year)
-    return {"yil": yil, "yillar": sorted({yil, date.today().year, *yillar}, reverse=True), "listeler": takip.LISTELER, "kurumlar": kurum_oku(b),
-            "kayitlar": [{"tarih": "", **json.loads(x["veri"]), "id": x["id"], "liste": x["liste"]} for x in b.execute("SELECT * FROM gonderim WHERE yil=? ORDER BY id", (yil,))]}
+    return {"yil": yil, "yillar": sorted({yil, date.today().year, *yillar}, reverse=True), "listeler": takip.LISTELER, "kurumlar": kurum_oku(b), "urunler": urun_listesi(b),
+            "kayitlar": [{"tarih": "", "grup": "", "yeni": False, **json.loads(x["veri"]), "id": x["id"], "liste": x["liste"]} for x in b.execute("SELECT * FROM gonderim WHERE yil=? ORDER BY id", (yil,))]}
 
 
 def gonderim_dosyasi(s, govde):
@@ -793,25 +857,32 @@ def gonderim_bak(s, govde):
             eski = [json.loads(x["veri"]) for x in b.execute("SELECT veri FROM gonderim WHERE yil=? AND liste=?", (d["yil"], d["liste"]))]
             say = lambda tur, alan: sum(k[alan] for k in d["kayitlar"] if k["tur"] == tur)
             sonuc.append({"liste": d["liste"], "yil": d["yil"], "yer": len({okuyucu.sade(k["yer"]) for k in d["kayitlar"] if k["yer"]}), "adet": say("gonderim", "adet"), "fatura": say("fatura", "tutar"),
-                          "uyarilar": d["uyarilar"], "eski": len(eski), "elle": sum(k["el"] for k in eski)})
+                          "uyarilar": d["uyarilar"], "eski": len(eski), "elle": sum(k["el"] for k in eski),
+                          "yeni": 0 if d.get("kendi") else sum(bool(k.get("yeni")) for k in eski)})
     return sonuc
 
 
 def gonderim_dosya_al(s, govde):
-    """Dosyadaki listenin o yılki kayıtlarını değiştirir; öbür listelere ve yıllara dokunmaz, önce yedek alınır."""
+    """Dosyadaki listenin o yılki kayıtlarını değiştirir; öbür listelere ve yıllara dokunmaz, önce yedek alınır.
+    koru=1: kurumun dosyası yüklenirken programda elle eklenmiş satırlar silinmez."""
     okunan = gonderim_dosyasi(s, govde)
     yedekle(f"gonderim-oncesi-{an()}")
     with closing(baglan()) as b, b:
         for d in okunan:
             # dosyada günü yazmayan faturaya, programda elle yazılmış tarih geri konur
-            tarihler, anahtar = {}, lambda k: (okuyucu.sade(k["yer"]), round(k["tutar"], 2), okuyucu.sade(k["urun"]))
-            for x in b.execute("SELECT veri FROM gonderim WHERE yil=? AND liste=? ORDER BY id", (d["yil"], d["liste"])):
-                if (k := json.loads(x["veri"])).get("tarih"):
+            koru = s.get("koru") == "1" and not d.get("kendi")
+            tarihler, silinen, anahtar = {}, [], lambda k: (okuyucu.sade(k["yer"]), round(k["tutar"], 2), okuyucu.sade(k["urun"]))
+            for x in b.execute("SELECT id, veri FROM gonderim WHERE yil=? AND liste=? ORDER BY id", (d["yil"], d["liste"])).fetchall():
+                k = json.loads(x["veri"])
+                if koru and k.get("yeni"):
+                    continue
+                silinen.append((x["id"],))
+                if k.get("tarih"):
                     tarihler.setdefault(anahtar(k), []).append(k["tarih"])
             for k in d["kayitlar"]:
                 if k["tur"] == "fatura" and not k["tarih"] and tarihler.get(anahtar(k)):
                     k["tarih"] = tarihler[anahtar(k)].pop(0)
-            b.execute("DELETE FROM gonderim WHERE yil=? AND liste=?", (d["yil"], d["liste"]))
+            b.executemany("DELETE FROM gonderim WHERE id=?", silinen)
             b.executemany("INSERT INTO gonderim (yil, liste, veri) VALUES (?,?,?)", [(yil_al(d["yil"]), d["liste"], yaz(gonderim_al(k))) for k in d["kayitlar"]])
             if d["kurumlar"]:
                 b.execute("INSERT INTO ayar VALUES ('kurumlar',?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (yaz([metin(x) for x in d["kurumlar"]]),))
@@ -839,7 +910,7 @@ def yedekten_don(govde):
 
 KAYDET = {"donem": yeni_donem, "donemtarih": donem_tarih, "atolye": atolye_kaydet, "pusula": pusula_kaydet, "dagitim": dagitim_kaydet, "urunal": urun_al, "ayar": ayar_kaydet, "personel": personel_kaydet, "sil": sil,
           "depo": depo_kaydet, "depohareket": depo_hareket, "depoayar": depo_ayar,
-          "demirbas": demirbas_kaydet, "verilen": verilen_kaydet, "amortismanatolye": amortisman_atolye, "gonderim": gonderim_kaydet}
+          "demirbas": demirbas_kaydet, "verilen": verilen_kaydet, "amortismanatolye": amortisman_atolye, "gonderim": gonderim_kaydet, "gonderimkayit": gonderim_kayit, "gonderimurun": gonderim_urun}
 SABIT = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/hesap.js": ("hesap.js", "text/javascript"), "/takip.js": ("takip.js", "text/javascript"),
          "/stil.css": ("stil.css", "text/css"), "/logo.png": ("logo.png", "image/png"), "/bayrak.svg": ("bayrak.svg", "image/svg+xml")}
 

@@ -578,6 +578,7 @@ class Sunucu(unittest.TestCase):
         f = next(x for x in g["kayitlar"] if x["tur"] == "fatura" and x["tutar"] == 1500.5)
         self.assertEqual(self.iste("/api/gonderim", {**f, "yil": 2026, "tarih": "2026-13-01"})["kod"], 400)
         self.iste("/api/gonderim", {**f, "yil": 2026, "tarih": "2026-01-15"})
+        self.assertEqual(self.iste("/api/gonderimbak", ods_yap(GOMLEK))[0]["yeni"], 0)
         self.iste("/api/gonderimal", ods_yap(GOMLEK))  # dosya yeniden yüklenince elle yazılmış fatura tarihi durur
         self.assertEqual({x["tutar"]: x["tarih"] for x in self.iste("/api/gonderim")["kayitlar"] if x["tur"] == "fatura" and x["tarih"]}, {1500.5: "2026-01-15", 10: "2026-04-03"})
         yeni = {"yil": 2026, "liste": "Maket", "tur": "gonderim", "ay": 5, "yer": "=ELLE", "urun": "TABURE", "adet": 4}
@@ -586,14 +587,49 @@ class Sunucu(unittest.TestCase):
         for bozuk in ({"adet": 0}, {"yer": ""}, {"liste": "Yok"}, {"ay": 13}, {"tur": "fatura"}):
             self.assertEqual(self.iste("/api/gonderim", {**yeni, **bozuk})["kod"], 400)
         self.assertEqual([(x["eski"], x["elle"]) for x in self.iste("/api/gonderimbak", ods_yap(MAKET))], [(8, 1)])
-        g, oz = self.iste("/api/gonderim"), lambda d: sorted((x["liste"], x["tur"], x["ay"], x["yer"].strip(), x["urun"], x["adet"], x["tutar"], x["iade"], x["tarih"]) for x in d["kayitlar"])
+        g, oz = self.iste("/api/gonderim"), lambda d: sorted((x["liste"], x["tur"], x["ay"], x["yer"].strip(), x["urun"], x["adet"], x["tutar"], x["iade"], x["tarih"], x["grup"], x["yeni"]) for x in d["kayitlar"])
         cikti = self.iste("/api/gonderimdisa?yil=2026", ham=True)
         self.iste("/api/gonderimal", cikti)
         self.assertEqual(oz(self.iste("/api/gonderim")), oz(g))
         self.iste("/api/sil", {"tur": "gonderim", "id": self.iste("/api/gonderim")["kayitlar"][0]["id"]})
         self.assertEqual(len(self.iste("/api/gonderim")["kayitlar"]), 23)
         self.assertIn("Amortisman takibi", self.iste("/api/gonderimbak", xlsx_yap(CETVEL))["hata"])
-        self.assertFalse({"kurumlar", "amortismanatolye"} & set(self.iste("/api/durum")["ayar"]))
+        # tek kayıtta üç listeden ürün ve fatura; düzenlenince ve silinince birlikte
+        satir = lambda liste, urun, adet, **e: {"tur": "gonderim", "liste": liste, "yer": "ÖRNEK KİŞİ", "urun": urun, "adet": adet, **e}
+        fatura = {"tur": "fatura", "liste": "İstihkak", "yer": "ÖRNEK KİŞİ", "urun": "PANTOLON, GÖMLEK, TABURE", "tutar": 750, "tarih": "2026-06-03"}
+        l = [satir("İstihkak", "PANTOLON (ERKEK)", 3), satir("İstihkak", "PANTOLON (BAYAN)", 2), satir("Gömlek", "GÖMLEK", 4), satir("Maket", "TABURE", 1), fatura]
+        kisi = lambda: [x for x in self.iste("/api/gonderim")["kayitlar"] if x["yer"] == "ÖRNEK KİŞİ"]
+        for bozuk in ([], [{**l[0], "adet": 0}], [*l, {**fatura, "tutar": 0}], [{**l[0], "liste": "Yok"}], [{**l[0], "tur": "uretim"}], [{**l[0], "id": 1}]):
+            self.assertEqual(self.iste("/api/gonderimkayit", {"yil": 2026, "ay": 6, "satirlar": bozuk})["kod"], 400)
+        self.assertEqual(kisi(), [])  # yarım kayıt kalmaz
+        self.iste("/api/gonderimkayit", {"yil": 2026, "ay": 6, "satirlar": l})
+        k = kisi()
+        self.assertEqual((len(k), len({x["grup"] for x in k}), {x["ay"] for x in k}, all(x["yeni"] for x in k)), (5, 1, {6}, True))
+        self.iste("/api/gonderimkayit", {"yil": 2026, "ay": 7, "idler": [x["id"] for x in k], "satirlar": [{**k[0], "adet": 9}, k[2], k[4], satir("İstihkak", "KEP", 5)]})
+        k = kisi()
+        self.assertEqual((sorted((x["urun"], x["adet"], x["ay"]) for x in k), len({x["grup"] for x in k})), ([("GÖMLEK", 4, 7), ("KEP", 5, 7), ("PANTOLON (ERKEK)", 9, 7), ("PANTOLON, GÖMLEK, TABURE", 0, 7)], 1))
+        self.assertEqual(self.iste("/api/gonderimbak", ods_yap(GOMLEK))[0]["yeni"], 1)
+        self.iste("/api/gonderimal?koru=1", ods_yap(GOMLEK))
+        self.assertEqual(len(kisi()), 4)
+        kitap = openpyxl.load_workbook(io.BytesIO(cikti := self.iste("/api/gonderimdisa?yil=2026", ham=True)))
+        self.assertIn("PANTOLON", [x.value for x in kitap["Ürünler"]["A"]])
+        self.assertNotIn("PANTOLON (ERKEK)", [x.value for x in kitap["Ürünler"]["A"]])
+        g = self.iste("/api/gonderim")
+        self.iste("/api/gonderimal?koru=1", cikti)
+        self.assertEqual(oz(self.iste("/api/gonderim")), oz(g))
+        self.iste("/api/sil", {"tur": "gonderim", "idler": [x["id"] for x in kisi()]})
+        self.assertEqual(kisi(), [])
+        # ürün listesi
+        ad = lambda: {(x["liste"], x["ad"]): x["cins"] for x in self.iste("/api/gonderim")["urunler"]}
+        self.assertEqual((ad()["İstihkak", "PANTOLON"], ad()["İstihkak", "GOCUK"], ad()["Gömlek", "GÖMLEK"]), (True, True, False))
+        self.iste("/api/gonderimurun", {"liste": "Maket", "ad": "YENİ MONT", "cins": True})
+        self.assertTrue(ad()["Maket", "YENİ MONT"])
+        self.assertEqual(self.iste("/api/gonderimurun", {"liste": "Maket", "ad": "yeni mont"})["kod"], 400)
+        self.iste("/api/gonderimurun", {"liste": "Gömlek", "ad": "GÖMLEK", "sil": True})
+        self.assertNotIn(("Gömlek", "GÖMLEK"), ad())
+        self.iste("/api/gonderimurun", {"liste": "Gömlek", "ad": "GÖMLEK"})
+        self.assertIn(("Gömlek", "GÖMLEK"), ad())
+        self.assertFalse({"kurumlar", "amortismanatolye", "gonderimurun"} & set(self.iste("/api/durum")["ayar"]))
 
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []
