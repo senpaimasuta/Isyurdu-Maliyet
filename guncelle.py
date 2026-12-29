@@ -19,6 +19,11 @@ from pathlib import Path
 
 # Güncelleme notları: en yeni sürüm en üstte. İlk kayıt programın sürümüdür ve güncelleme penceresinde de görünür (en çok 10 satır, 200 harf).
 NOTLAR = [
+    {"surum": "2.4", "tarih": "29.12.2026", "notlar": [
+        "Amortisman takibi eklendi: demirbaşların aylık payı hesaplanır, atölyelere verilen tutar yazılır, kalanı ay ay görünür. Ayın pusulalarında yazan amortisman tek düğmeyle alınır.",
+        "Gönderim takibi eklendi: istihkak, gömlek ve maket listeleri tek sayfada. Yerlere, ürünlere ve aylara göre adetler, faturalar, üretim ve istihkak gönderilmeyen kurumlar.",
+        "İki sayfaya da kendi Excel ya da LibreOffice dosyalarınız yüklenir; kayıtlar elle de eklenir, düzeltilir, silinir.",
+        "Yazdır düğmesi neyin yazdırılacağını sorar: çizelge, tek ay, tek atölye, tek liste. Hepsi Excel'e de aktarılır."]},
     {"surum": "2.3", "tarih": "28.12.2026", "notlar": [
         "Depo, ürünlerde kullanılan malzemeyi son pusula ayından başlayarak kendiliğinden düşer. Önceden liste tarihi pusulalardan yeniyse hiçbir şey düşmüyordu.",
         "Depo her ay için ayrı görünür: ay sonunda kalan malzeme, yeni ayın deposu olur. Eski ayda düzeltme yapılırsa sonraki aylar da güncellenir."]},

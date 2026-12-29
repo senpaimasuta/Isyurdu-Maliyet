@@ -1,9 +1,11 @@
 {
- "surum": "2.3",
- "boyut": 10189931,
- "sha256": "cb1fe61cf9939309be28b70e8e2f5515b02414afc94fb939ec5405d5ebd7dda3",
+ "surum": "2.4",
+ "boyut": 10228507,
+ "sha256": "718735cb78596cbe1aa0c8ba49ce9cfea0686075ad4ea1c2fdfdac71c52c807e",
  "yenilikler": [
-  "Depo, ürünlerde kullanılan malzemeyi son pusula ayından başlayarak kendiliğinden düşer. Önceden liste tarihi pusulalardan yeniyse hiçbir şey düşmüyordu.",
-  "Depo her ay için ayrı görünür: ay sonunda kalan malzeme, yeni ayın deposu olur. Eski ayda düzeltme yapılırsa sonraki aylar da güncellenir."
+  "Amortisman takibi eklendi: demirbaşların aylık payı hesaplanır, atölyelere verilen tutar yazılır, kalanı ay ay görünür. Ayın pusulalarında yazan amortisman tek düğmeyle alınır.",
+  "Gönderim takibi eklendi: istihkak, gömlek ve maket listeleri tek sayfada. Yerlere, ürünlere ve aylara göre adetler, faturalar, üretim ve istihkak gönderilmeyen kurumlar.",
+  "İki sayfaya da kendi Excel ya da LibreOffice dosyalarınız yüklenir; kayıtlar elle de eklenir, düzeltilir, silinir.",
+  "Yazdır düğmesi neyin yazdırılacağını sorar: çizelge, tek ay, tek atölye, tek liste. Hepsi Excel'e de aktarılır."
  ]
 }

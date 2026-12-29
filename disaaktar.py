@@ -6,6 +6,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as harf
 
+import takip
+
 ADLAR = {"ucret": "Hükümlü Ücreti", "sgk": "SGK", "yakacak": "Yakacak", "akaryakit": "Akaryakıt", "elektrik": "Elektrik", "tuketim": "Diğer Tüketim",
          "musavir": "Müşavir", "tasima": "Yük Taşıma", "digerhizmet": "Diğer Hizmet", "hizmet": "Hizmet Alımı", "amortisman": "Amortisman", "yarimamul": "Yarı Mamul"}
 PARA, BAS = "#,##0.00", PatternFill("solid", fgColor="DCE6F1")
@@ -123,6 +125,76 @@ def dokum_excel(d):
     alt_toplam(s, *tablo(s, ["Atölye", "Malzeme", "Miktar", "Birim", "Ortalama Fiyat", "Tutar"], [[a["ad"], x["ad"], x["miktar"], x["birim"], x["tutar"] / x["miktar"], x["tutar"]] for a in d["atolyeler"] for x in a["malzemeler"]], (5, 6), ((2, 42),)), (6,))
     s = k.create_sheet("Malzeme toplamı")
     alt_toplam(s, *tablo(s, ["Malzeme", "Miktar", "Birim", "Ortalama Fiyat", "Tutar", "Kullanan Atölyeler"], [[x["ad"], x["miktar"], x["birim"], x["tutar"] / x["miktar"], x["tutar"], ", ".join(f"{a}: {m:g}" for a, m in x["yerler"].items())] for x in d["malzemeler"]], (4, 5), ((6, 60),)), (5,))
+    return kaydet(k)
+
+
+AYLAR = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+
+def amortisman_excel(d):
+    """İlk sayfa okumak için; “Demirbaşlar” ve “Verilen” düzeltilip programa geri alınabilir (takip.kendi_amortisman)."""
+    k = Workbook()
+    s = k.active
+    s.title = "Aylık çizelge"
+    s["A1"] = f"Aylık amortisman takibi - {d['yil']}"
+    s["A1"].font = Font(bold=True, size=14)
+    s["A2"] = "Kalan artıysa daha verilecek, eksiyse fazla verilmiştir."
+    satirlar = []
+    for a in d["atolyeler"]:
+        for ad, l in (("Ayrılacak", a["plan"]), ("Verilen", a["verilen"]), ("Kalan", [p - v for p, v in zip(a["plan"], a["verilen"])])):
+            satirlar.append([a["ad"], ad, *(round(x, 2) for x in l), ("=SUM(C{r}:N{r})",)])
+    para = tuple(range(3, 16))
+    ilk, son = tablo(s, ["Atölye", "Satır", *AYLAR, "Toplam"], satirlar, para)
+    for i, ad in enumerate(("Ayrılacak", "Verilen", "Kalan"), 1):
+        s.cell(son + i, 1, "TOPLAM")
+        s.cell(son + i, 2, ad)
+        for c in para:
+            s.cell(son + i, c, f'=SUMIF($B{ilk}:$B{max(son, ilk)},"{ad}",{harf(c)}{ilk}:{harf(c)}{max(son, ilk)})').number_format = PARA
+        for h in s[son + i]:
+            h.font = Font(bold=True)
+    s = k.create_sheet("Demirbaşlar")
+    tablo(s, ["Atölye", "Demirbaş", "Alındığı Yıl", "Başladığı Ay", "Kaç Yıllık", "Tutar", "Yıllık Amortisman", f"{d['yil']} Payı"],
+          [[x["atolye"], x["ad"], x["yil"], AYLAR[x["ay"] - 1], x["omur"], x["tutar"], x["yillik"], round(sum(x["plan"]), 2)] for x in d["demirbaslar"]], (6, 7, 8), ((2, 42),))
+    for satir in s.iter_rows(min_row=2, min_col=3, max_col=3):
+        satir[0].number_format = "0"
+    tablo(k.create_sheet("Verilen"), ["Verilen", *AYLAR], [[a["ad"], *(x or None for x in a["verilen"])] for a in d["atolyeler"]], tuple(range(2, 14)))
+    return kaydet(k)
+
+
+def gonderim_excel(d):
+    """Her listenin yer çizelgesi, ürün toplamları, faturalar; “Kayıtlar” düzeltilip programa geri alınabilir (takip.kendi_gonderim)."""
+    k = Workbook()
+    s = k.active
+    s.title = "Ürünler"
+    s["A1"] = f"Gönderim takibi - {d['yil']}"
+    s["A1"].font = Font(bold=True, size=14)
+    ay = lambda x: AYLAR[x["ay"] - 1] if x["ay"] else ""
+    gonderim = [x for x in d["kayitlar"] if x["tur"] == "gonderim"]
+    urunler = {}
+    for x in gonderim:
+        l = urunler.setdefault((x["liste"], x["urun"]), [0] * 13)
+        l[x["ay"]] += x["adet"]
+    tablo(s, ["Ürün", "Liste", *AYLAR, "Ayı yazılmayan", "Toplam"], [[u, liste, *(m or None for m in l[1:]), l[0] or None, ("=SUM(C{r}:O{r})",)] for (liste, u), l in urunler.items()], ())
+    for liste in d["listeler"]:
+        kayitlar = [x for x in gonderim if x["liste"] == liste]
+        if not kayitlar:
+            continue
+        adlar, yerler = list(dict.fromkeys(x["urun"] for x in kayitlar)), {}
+        for x in kayitlar:
+            y = yerler.setdefault(takip.sade(x["yer"]), (x["yer"], {}))[1]
+            y[x["urun"]] = y.get(x["urun"], 0) + x["adet"]
+        s = k.create_sheet(liste)
+        ilk, son = tablo(s, ["Yer", *adlar, "Toplam"], [[ad, *(y.get(u) for u in adlar), (f"=SUM(B{{r}}:{harf(len(adlar) + 1)}{{r}})",)] for ad, y in yerler.values()], (), ((1, 48),))
+        alt_toplam(s, ilk, son, range(2, len(adlar) + 3))
+        for h in s[son + 1]:
+            h.number_format = "#,##0.###"
+    faturalar = [x for x in d["kayitlar"] if x["tur"] == "fatura"]
+    if faturalar:
+        tablo(k.create_sheet("Faturalar"), ["Yer", "Liste", "Ay", "Ürün", "Tutar", "İade"], [[x["yer"], x["liste"], ay(x), x["urun"], x["tutar"], "İade" if x["iade"] else None] for x in faturalar], (5,), ((1, 48), (4, 28)))
+    s = k.create_sheet(f"Kayıtlar {d['yil']}")
+    tablo(s, ["Liste", "Kayıt", "Ay", "Yer", "Ürün", "Adet", "Tutar", "İade"],
+          [[x["liste"], takip.TURLER[x["tur"]], ay(x), x["yer"], x["urun"], x["adet"] or None, x["tutar"] or None, "İade" if x["iade"] else None] for x in d["kayitlar"]], (7,), ((1, 14), (4, 48), (5, 28)))
+    s.auto_filter.ref = s.dimensions
     return kaydet(k)
 
 

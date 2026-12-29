@@ -28,6 +28,7 @@ import guncelle
 import kurulum
 import okuyucu
 import sunucu
+import takip
 
 
 def ornek_excel(haric=False, miktar=100, malzeme2="1.633,66"):
@@ -244,6 +245,78 @@ class Okuma(unittest.TestCase):
         for v in (b"", b"abc", b"PK\x03\x04bozuk"):
             with self.assertRaises(okuyucu.OkumaHatasi):
                 okuyucu.oku(v)
+
+
+HARF = [openpyxl.utils.get_column_letter(i) for i in range(1, 60)]
+AY = ["OCAK", "ŞUBAT ", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"]
+
+
+def satir(r, *degerler, ilk="A"):
+    i = HARF.index(ilk)
+    return {f"{HARF[i + n]}{r}": v for n, v in enumerate(degerler) if v is not None}
+
+
+def xlsx_yap(sayfalar):
+    k = openpyxl.Workbook()
+    k.remove(k.active)
+    for ad, hucreler in sayfalar.items():
+        s = k.create_sheet(ad)
+        for h, v in hucreler.items():
+            s[h] = v[1] if isinstance(v, tuple) else v
+    c = io.BytesIO()
+    k.save(c)
+    return c.getvalue()
+
+
+CETVEL = {"AYLIK": {**satir(3, "Hangi Yıl Alındığı", "Kaç Yıllık Amortisman", None, "Atölye Adı", "Demirbaş Adı", "Toplam Miktar", "Yıllık Amortisman Tutarı", "Aylık Amortisman Tutarı"),
+    **satir(4, 2025, 5, None, "Fırın Atölyesi", "TEZGAH", 6000, 1200, 100), **satir(4, "Verilen Amortisman", *AY, ilk="K"),
+    **satir(5, 2026, 1, None, None, "DOLAP", 600, 600, 100), **satir(5, "Verilen 1", *[50] * 6, 150, ilk="K"), **satir(6, "Verilen 2", None, 25, ilk="K"),
+    **satir(7, "Toplam Verilen Amortisman", 50, 75, 50, 50, 50, 50, 999, ilk="K"), **satir(8, "Fırın Atölyesi Toplam Tutarı", 6600, 1800, 200, ilk="E"),
+    **satir(9, None, None, None, "Çay Ocağı Atölyesi", "EKSİK"), **satir(10, "Genel Toplam", 6600, ilk="E"), **satir(11, "NOT", 5, ilk="E")}}
+GOMLEK = {"2026": {"A2": "2026 YILI %55 / %45 GÖMLEK GİDEN YERLER", **satir(3, *AY, ilk="B"), **satir(4, "ÖRNEK AÇIK", 10, None, 5), **satir(5, "BAŞKA AÇIK", None, 7), **satir(6, "TOPLAM", 10, 7, 6),
+    **satir(8, "ÜRETİLEN GÖMLEK", 40, None, 30, None, None, "İSKONTOLU", 454.55), **satir(9, "KRAVAT", 3), "A12": "KRAVAT SATIŞ", **satir(13, *AY, ilk="B"), **satir(14, "ÖRNEK AÇIK", *[None] * 11, 2), **satir(15, "TOPLAM", *[0] * 11, 2),
+    **satir(3, "OCAK", "ÖRNEK AÇIK (İŞYURDU)", None, 1500.5, None, "GÖMLEK", ilk="O"), **satir(4, 1500.5, "BAŞKA AÇIK", None, 200, None, "GÖMLEK", "İADE ", ilk="O"), **satir(5, "MART", "X AÇIK", None, 10, ilk="O")}}
+MAKET = {"2026": {**satir(1, "ADI SOYADI", "OCAK", None, "ŞUBAT"), **satir(2, "BÜYÜK ", "ORTA ", "TABURE", None, ilk="B"), **satir(3, "GEMİ", "GEMİ", ilk="B"), **satir(4, "KİŞİ BİR", 2, 1, 3), **satir(5, "KİŞİ İKİ", 1, None, None, 4),
+    **satir(6, 3, 1, 3, ilk="B"), **satir(8, "ÖRNEK KURUM", 900, ilk="B"), "D9": 50, **satir(20, 20, 833.33, ilk="C"),
+    **satir(30, "ADI SOYADI", "TEMMUZ"), **satir(31, "KUŞ", ilk="B"), **satir(32, "YUVASI", ilk="B"), **satir(33, "KİŞİ BİR", 9), **satir(35, 9, ilk="B")}}
+ISTIHKAK = {"ADET": {"A1": "2026 YILI CEZAEVLERİNE GÖNDERİLEN İSTİHKAK", **satir(4, "PANTOLON", None, None, "KEP", "GOCUK", ilk="C"), **satir(5, "KURUM ADI", None, "ERKEK", "BAYAN", "TOPLAM", None, "ERKEK", "BAYAN", "TOPLAM"),
+    **satir(6, "BİR KAPALI", None, 30, 6, 36, 12, 8, 0, 8), **satir(7, "İKİ KAPALI", None, 0, 0, 0, 0, 0, 0, 0), **satir(8, "ÜÇ KAPALI", None, None, None, None, 5), **satir(9, "ADET TOPLAMI", None, 30, 6, 36, 17, 8, 0, 8)},
+    "FATURA": {**satir(3, *AY, ilk="B"), "A4": "FATURA KESİLEN KURUMLAR", **satir(5, "BİR KAPALI", *[None] * 10, 1000), **satir(6, "İKİ KAPALI"), "L7": 77, **satir(8, "TOPLAM TUTAR", *[0] * 10, 1077)}}
+
+
+class Takip(unittest.TestCase):
+    def test_plan(self):
+        d = {"yil": 2026, "omur": 2, "ay": 7, "yillik": 600}
+        self.assertEqual([takip.plan(d, y) for y in (2025, 2026, 2027, 2028)], [[0] * 12, [0] * 6 + [100] * 6, [50] * 12, [0] * 12])
+        adlar = ["AÇIK CİK ÇAYOCAĞI ATÖLYESİ", "ADLİYE ÇAYOCAĞI ATÖLYESİ", "SERA VE ÇİÇEK ATÖLYESİ", "TEKSTİL ATÖLYESİ", "AÇIK FIRIN ATÖLYESİ"]
+        self.assertEqual([takip.atolye_esle(a, adlar) for a in ("Açık Çay Ocağı Atölyesi", "Sera Atölyesi", "Konfeksiyon Atölyesi", "Açık", "Kapalı Fırın")], [adlar[0], adlar[2], adlar[3], "Açık", "Kapalı Fırın"])
+
+    def test_cetvel(self):
+        for yap in (xlsx_yap, ods_yap):
+            d = takip.amortisman_oku(okuyucu.sayfalar(yap(CETVEL)), 2026)
+            self.assertEqual([(x["ad"], x["atolye"], x["yil"], x["ay"], x["yillik"]) for x in d["demirbaslar"]], [("TEZGAH", "Fırın Atölyesi", 2025, 1, 1200), ("DOLAP", "Fırın Atölyesi", 2026, 7, 600)])
+            self.assertEqual([(x["ay"], x["tutar"]) for x in d["verilen"]], [(1, 50), (2, 75), (3, 50), (4, 50), (5, 50), (6, 50), (7, 150)])
+            self.assertEqual(len(d["uyarilar"]), 2)  # 7. ayın toplamı tutmuyor, EKSİK adlı demirbaşın bilgisi yok
+        with self.assertRaises(okuyucu.OkumaHatasi):
+            takip.amortisman_oku(okuyucu.sayfalar(xlsx_yap(GOMLEK)), 2026)
+
+    def test_listeler(self):
+        kisa = lambda d, *t: [(k["ay"], k["yer"], k["urun"], k["tutar"] if k["tur"] == "fatura" else k["adet"]) for k in d["kayitlar"] if k["tur"] in t]
+        for yap in (xlsx_yap, ods_yap):
+            g, m, i = (takip.gonderim_oku(okuyucu.sayfalar(yap(x)))[0] for x in (GOMLEK, MAKET, ISTIHKAK))
+            self.assertEqual([(x["liste"], x["yil"]) for x in (g, m, i)], [("Gömlek", 2026), ("Maket", 2026), ("İstihkak", 2026)])
+            self.assertEqual(kisa(g, "gonderim"), [(1, "ÖRNEK AÇIK", "GÖMLEK", 10), (3, "ÖRNEK AÇIK", "GÖMLEK", 5), (2, "BAŞKA AÇIK", "GÖMLEK", 7), (12, "ÖRNEK AÇIK", "KRAVAT", 2)])
+            self.assertEqual(kisa(g, "uretim"), [(1, "", "GÖMLEK", 40), (3, "", "GÖMLEK", 30), (1, "", "KRAVAT", 3)])  # yandaki fiyat hesabı adet sayılmaz
+            self.assertEqual(kisa(g, "fatura"), [(1, "ÖRNEK AÇIK (İŞYURDU)", "GÖMLEK", 1500.5), (1, "BAŞKA AÇIK", "GÖMLEK", 200), (3, "X AÇIK", "", 10)])
+            self.assertEqual(([k["iade"] for k in g["kayitlar"] if k["tur"] == "fatura"], len(g["uyarilar"])), ([False, True, False], 1))
+            self.assertEqual(kisa(m, "gonderim"), [(1, "KİŞİ BİR", "BÜYÜK GEMİ", 2), (1, "KİŞİ BİR", "ORTA BOY GEMİ", 1), (2, "KİŞİ BİR", "TABURE", 3), (1, "KİŞİ İKİ", "BÜYÜK GEMİ", 1), (7, "KİŞİ BİR", "KUŞ YUVASI", 9)])
+            self.assertEqual(kisa(m, "fatura"), [(1, "ÖRNEK KURUM", "MAKET", 900), (2, takip.YERSIZ, "MAKET", 50)])
+            self.assertEqual(len(m["uyarilar"]), 2)  # ürünü yazılmamış adet, yeri yazılmamış fatura
+            self.assertEqual(kisa(i, "gonderim"), [(11, "BİR KAPALI", "PANTOLON (ERKEK)", 30), (11, "BİR KAPALI", "PANTOLON (BAYAN)", 6), (11, "BİR KAPALI", "KEP", 12), (11, "BİR KAPALI", "GOCUK (ERKEK)", 8), (0, "ÜÇ KAPALI", "KEP", 5)])
+            self.assertEqual((kisa(i, "fatura"), i["kurumlar"], len(i["uyarilar"])), ([(11, "BİR KAPALI", "İSTİHKAK", 1000)], ["BİR KAPALI", "İKİ KAPALI", "ÜÇ KAPALI"], 2))
+        for x in (CETVEL, {"S": {"A1": "boş"}}):
+            with self.assertRaises(okuyucu.OkumaHatasi):
+                takip.gonderim_oku(okuyucu.sayfalar(xlsx_yap(x)))
 
 
 class Hesap(unittest.TestCase):
@@ -463,6 +536,48 @@ class Sunucu(unittest.TestCase):
         self.iste("/api/depoayar", {"baslangic": "2026-10"})
         sunucu.yukselt()
         self.assertEqual(oku()["baslangic"], "2026-10")
+
+    def test_takip(self):
+        b = self.iste("/api/amortismanbak?ad=CETVEL%202026.xlsx", xlsx_yap(CETVEL))
+        self.assertEqual((b["yil"], b["demirbas"], b["yillik"], b["verilen"], b["eski"]), (2026, 2, 1800, 475, 0))
+        self.iste("/api/amortismanal?ad=CETVEL%202026.ods", ods_yap(CETVEL))
+        a = self.iste("/api/amortisman?yil=2026")
+        self.assertEqual(([x["plan"] for x in a["atolyeler"]], a["atolyeler"][0]["verilen"][:7]), ([[100] * 6 + [200] * 6], [50, 75, 50, 50, 50, 50, 150]))
+        self.assertEqual(self.iste("/api/amortisman?yil=2027")["atolyeler"][0]["plan"], [100] * 12)
+        firin = a["atolyeler"][0]["ad"]
+        self.iste("/api/verilen", {"yil": 2026, "ay": 8, "tutarlar": {firin: 199.996}})
+        self.iste("/api/verilen", {"yil": 2026, "ay": 1, "tutarlar": {firin: 0}})
+        self.iste("/api/demirbas", {"atolye": firin, "ad": "YENİ", "yil": 2026, "ay": 12, "omur": 4, "tutar": 1000})
+        self.assertIn("süresi", self.iste("/api/demirbas", {"atolye": firin, "ad": "Y", "yil": 2026, "omur": 0, "tutar": 5})["hata"])
+        self.assertIn("çok olamaz", self.iste("/api/demirbas", {"atolye": firin, "ad": "Y", "yil": 2026, "omur": 1, "tutar": 5, "yillik": 6})["hata"])
+        a = self.iste("/api/amortisman?yil=2026")
+        self.assertEqual((a["atolyeler"][0]["verilen"][0], a["atolyeler"][0]["verilen"][7], a["atolyeler"][0]["plan"][11], a["demirbaslar"][2]["yillik"]), (0, 200, 450, 250))
+        cikti = self.iste("/api/amortismandisa?yil=2026", ham=True)  # döküm geri alınınca aynı kayıt oluşur
+        self.iste("/api/amortismanal?yil=2026", cikti)
+        y, at = self.iste("/api/amortisman?yil=2026"), lambda d: [{**x, "id": 0} for x in d["demirbaslar"]]
+        self.assertEqual((at(y), y["atolyeler"]), (at(a), a["atolyeler"]))
+        self.iste("/api/sil", {"tur": "demirbas", "id": y["demirbaslar"][2]["id"]})
+        self.assertEqual(len(self.iste("/api/amortisman?yil=2026")["demirbaslar"]), 2)
+
+        for x in (GOMLEK, MAKET, ISTIHKAK):
+            self.assertEqual(self.iste("/api/gonderimbak", ods_yap(x))[0]["eski"], 0)
+            self.iste("/api/gonderimal", ods_yap(x))
+        g = self.iste("/api/gonderim")
+        self.assertEqual((g["yil"], len(g["kayitlar"]), len(g["kurumlar"])), (2026, 10 + 7 + 6, 3))
+        yeni = {"yil": 2026, "liste": "Maket", "tur": "gonderim", "ay": 5, "yer": "=ELLE", "urun": "TABURE", "adet": 4}
+        kid = self.iste("/api/gonderim", yeni)["id"]
+        self.iste("/api/gonderim", {**yeni, "id": kid, "adet": 6})
+        for bozuk in ({"adet": 0}, {"yer": ""}, {"liste": "Yok"}, {"ay": 13}, {"tur": "fatura"}):
+            self.assertEqual(self.iste("/api/gonderim", {**yeni, **bozuk})["kod"], 400)
+        self.assertEqual([(x["eski"], x["elle"]) for x in self.iste("/api/gonderimbak", ods_yap(MAKET))], [(8, 1)])
+        g, oz = self.iste("/api/gonderim"), lambda d: sorted((x["liste"], x["tur"], x["ay"], x["yer"].strip(), x["urun"], x["adet"], x["tutar"], x["iade"]) for x in d["kayitlar"])
+        cikti = self.iste("/api/gonderimdisa?yil=2026", ham=True)
+        self.iste("/api/gonderimal", cikti)
+        self.assertEqual(oz(self.iste("/api/gonderim")), oz(g))
+        self.iste("/api/sil", {"tur": "gonderim", "id": self.iste("/api/gonderim")["kayitlar"][0]["id"]})
+        self.assertEqual(len(self.iste("/api/gonderim")["kayitlar"]), 23)
+        self.assertIn("Amortisman takibi", self.iste("/api/gonderimbak", xlsx_yap(CETVEL))["hata"])
+        self.assertNotIn("kurumlar", self.iste("/api/durum")["ayar"])
 
     def test_guncelleme(self):
         yer, inen, ic, olay = Path(GECICI.name) / "Yayin", Path(GECICI.name) / "inen", b"MZ yeni surum" * 1000, []
